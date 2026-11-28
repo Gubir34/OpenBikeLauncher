@@ -7,7 +7,8 @@ BT=$SDK/build-tools/37.0.0
 AJ=$SDK/platforms/android-37.0/android.jar
 
 rm -rf out && mkdir -p out/classes
-"$BT/aapt2" link -o out/base.apk -I "$AJ" --manifest AndroidManifest.xml \
+"$BT/aapt2" compile --dir res -o out/res.zip
+"$BT/aapt2" link -o out/base.apk -I "$AJ" --manifest AndroidManifest.xml -R out/res.zip --auto-add-overlay \
   --min-sdk-version 29 --target-sdk-version 34 --version-code "${VC:-1}" --version-name "1.${VC:-1}"
 javac -nowarn -Xlint:-options -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJ" -classpath "$BT/core-lambda-stubs.jar" \
   -d out/classes $(find src -name '*.java')
