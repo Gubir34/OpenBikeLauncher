@@ -1,0 +1,772 @@
+package tr.bisiklet.launcher;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.location.GnssStatus;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.text.SpannableString;
+import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.text.Collator;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/** Bisiklet ana ekranı: saat, pil, GPS hızı, sürüş istatistikleri, büyük kısayollar. Aydınlık/koyu tema, dikey/yatay düzen. */
+public class MainActivity extends Activity implements LocationListener {
+
+    // ---------- tema ----------
+    static class Pal {
+        final boolean dark;
+        final int bg, card, line, fg, sub, faint, acc, speed, ok, bad, warn, ripple, stroke;
+        Pal(boolean dark, int bg, int card, int line, int fg, int sub, int faint, int acc, int speed,
+            int ok, int bad, int warn, int ripple, int stroke) {
+            this.dark = dark; this.bg = bg; this.card = card; this.line = line; this.fg = fg; this.sub = sub;
+            this.faint = faint; this.acc = acc; this.speed = speed; this.ok = ok; this.bad = bad; this.warn = warn;
+            this.ripple = ripple; this.stroke = stroke;
+        }
+    }
+
+    static final Pal DARK = new Pal(true,
+            0xFF0D0F12, 0xFF1A1E24, 0xFF2A3038, 0xFFF4F6F9, 0xFF98A2B0, 0xFF56606C,
+            0xFFFFB82E, 0xFFFFC23D, 0xFF3DDC97, 0xFFFF6B6B, 0xFFFFB82E, 0x33FFFFFF, 0);
+    static final Pal LIGHT = new Pal(false,
+            0xFFEDF0F4, 0xFFFFFFFF, 0xFFE3E7ED, 0xFF0F1724, 0xFF5A6474, 0xFFA3ACB9,
+            0xFFE8590C, 0xFF0F1724, 0xFF0A9361, 0xFFD92D2D, 0xFFB45309, 0x22000000, 0xFFDDE2E9);
+
+    static final String FINE = Manifest.permission.ACCESS_FINE_LOCATION;
+    static final Locale TR = new Locale("tr", "TR");
+    static final String[] THEME_LABEL = {"Oto tema", "Aydınlık", "Koyu"};
+    static final String[] ORIENT_LABEL = {"Oto döner", "Dikey", "Yatay"};
+
+    static final String[][] APPS = {
+            {"Harita", "net.osmand.plus"},
+            {"Kayıt", "de.dennisguse.opentracks"},
+            {"Hava", "org.breezyweather"},
+            {"GPS", "com.android.gpstest.osmdroid"},
+            {"BRouter", "btools.routingapp"},
+            {"Kamera", "#camera"},
+    };
+
+    final Handler h = new Handler(Looper.getMainLooper());
+    final SimpleDateFormat fClock = new SimpleDateFormat("HH:mm", TR);
+    final SimpleDateFormat fDate = new SimpleDateFormat("d MMMM EEEE", TR);
+
+    Pal p = DARK;
+    SharedPreferences prefs;
+    LocationManager lm;
+
+    // görünümler (her buildUi'de yeniden kurulur)
+    FrameLayout root;
+    LinearLayout drawer;
+    ListView drawerList;
+    TextView clock, date, battText, speed, gpsText, stYol, stSure, stOrt, stMaks;
+    View gpsDot;
+    Ico battIco;
+
+    // durum
+    Location last;
+    long lastFixAt, movingMs;
+    float tripM, maxKmh, lastKmh, bestCn0;
+    int satUsed, satSeen, battPct = -1, themeMode, orientMode, tickCount;
+    boolean charging, resumed, locOn, drawerOpen;
+
+    final GnssStatus.Callback gnss = new GnssStatus.Callback() {
+        @Override public void onSatelliteStatusChanged(GnssStatus s) {
+            int u = 0;
+            float best = 0;
+            for (int i = 0; i < s.getSatelliteCount(); i++) {
+                if (s.usedInFix(i)) u++;
+                best = Math.max(best, s.getCn0DbHz(i));
+            }
+            bestCn0 = best;
+            satUsed = u;
+            satSeen = s.getSatelliteCount();
+            updateGps();
+        }
+    };
+
+    final Runnable tick = new Runnable() {
+        @Override public void run() {
+            updateClock();
+            updateGps();
+            if (++tickCount % 30 == 0 && themeMode == 0 && wantDark() != p.dark) buildUi();
+            if (resumed) h.postDelayed(this, 1000);
+        }
+    };
+
+    final BroadcastReceiver battRx = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            int lvl = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int sc = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            battPct = lvl * 100 / Math.max(sc, 1);
+            charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+            refreshBatt();
+        }
+    };
+
+    // ---------- yardımcılar ----------
+    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    static Typeface font(String family, int style) { return Typeface.create(family, style); }
+
+    TextView tv(String s, float sp, int color, Typeface tf) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setTypeface(tf);
+        t.setIncludeFontPadding(false);
+        t.setFontFeatureSettings("tnum");
+        return t;
+    }
+
+    Drawable bgCard(int color, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        if (p.stroke != 0) g.setStroke(dp(1), p.stroke);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(0xFFFFFFFF);
+        mask.setCornerRadius(dp(radiusDp));
+        return new RippleDrawable(ColorStateList.valueOf(p.ripple), g, mask);
+    }
+
+    void asCard(View v, float radiusDp) {
+        v.setBackground(bgCard(p.card, radiusDp));
+        if (!p.dark) v.setElevation(dp(1.5f));
+    }
+
+    LinearLayout.LayoutParams lp(int w, int hgt, float weight) {
+        return new LinearLayout.LayoutParams(w, hgt, weight);
+    }
+
+    View space() {
+        View v = new View(this);
+        v.setLayoutParams(lp(0, 0, 1));
+        return v;
+    }
+
+    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    void safeStart(Intent i) {
+        try {
+            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) {
+            toast("Açılamadı");
+        }
+    }
+
+    boolean hasLoc() { return checkSelfPermission(FINE) == PackageManager.PERMISSION_GRANTED; }
+
+    CharSequence val(String v, String unit) {
+        if (unit.isEmpty()) return v;
+        SpannableString s = new SpannableString(v + " " + unit);
+        s.setSpan(new RelativeSizeSpan(0.55f), v.length(), s.length(), 0);
+        s.setSpan(new ForegroundColorSpan(p.sub), v.length(), s.length(), 0);
+        return s;
+    }
+
+    // ---------- gündüz / gece ----------
+    boolean wantDark() {
+        if (themeMode == 1) return false;
+        if (themeMode == 2) return true;
+        return !isDay();
+    }
+
+    /** Konuma göre yaklaşık gün doğumu/batımı (±15 dk). Konum yoksa İstanbul kabul edilir. */
+    boolean isDay() {
+        double lat = 41.0, lon = 29.0;
+        Location l = last;
+        if (l == null && hasLoc()) {
+            try { l = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER); } catch (Exception ignored) { }
+        }
+        if (l != null) { lat = l.getLatitude(); lon = l.getLongitude(); }
+        int n = Calendar.getInstance().get(Calendar.DAY_OF_YEAR);
+        double decl = Math.toRadians(-23.44 * Math.cos(2 * Math.PI / 365.0 * (n + 10)));
+        double phi = Math.toRadians(lat);
+        double cosH = (Math.sin(Math.toRadians(-0.83)) - Math.sin(phi) * Math.sin(decl)) / (Math.cos(phi) * Math.cos(decl));
+        if (cosH < -1) return true;
+        if (cosH > 1) return false;
+        double half = Math.toDegrees(Math.acos(cosH)) / 15.0;
+        double rise = 12 - lon / 15.0 - half;
+        double nowUtc = (System.currentTimeMillis() % 86400000L) / 3600000.0;
+        double since = ((nowUtc - rise) % 24 + 24) % 24;
+        return since < 2 * half;
+    }
+
+    // ---------- yaşam döngüsü ----------
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        prefs = getSharedPreferences("p", MODE_PRIVATE);
+        tripM = prefs.getFloat("trip", 0);
+        maxKmh = prefs.getFloat("max", 0);
+        movingMs = prefs.getLong("moving", 0);
+        themeMode = prefs.getInt("theme", 0);
+        orientMode = prefs.getInt("orient", 0);
+        lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+        applyOrientation();
+        applyScreen();
+        buildUi();
+        if (!hasLoc()) requestPermissions(new String[]{FINE, Manifest.permission.ACCESS_COARSE_LOCATION}, 1);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (wantDark() != p.dark) buildUi(); else buildGridInto();
+        registerReceiver(battRx, new IntentFilter(Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED);
+        startLoc();
+        h.removeCallbacks(tick);
+        h.post(tick);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        resumed = false;
+        h.removeCallbacks(tick);
+        try { unregisterReceiver(battRx); } catch (Exception ignored) { }
+        stopLoc();
+        saveTrip();
+    }
+
+    @Override public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        buildUi();
+    }
+
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        closeDrawer();
+    }
+
+    @Override public void onBackPressed() { closeDrawer(); }
+
+    @Override public void onRequestPermissionsResult(int rc, String[] perms, int[] r) {
+        startLoc();
+        updateGps();
+    }
+
+    // ---------- arayüz ----------
+    LinearLayout grid;
+
+    void buildUi() {
+        p = wantDark() ? DARK : LIGHT;
+        boolean land = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(p.bg);
+
+        View header = buildHeader(land);
+        View card = buildSpeedCard(land);
+        grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        buildGridInto();
+        View actions = buildActions();
+
+        LinearLayout content = new LinearLayout(this);
+        if (!land) {
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setPadding(dp(11), dp(8), dp(11), dp(10));
+            content.addView(header);
+            LinearLayout.LayoutParams cl = lp(-1, 0, 1);
+            cl.setMargins(dp(5), dp(12), dp(5), dp(6));
+            content.addView(card, cl);
+            content.addView(grid, lp(-1, -2, 0));
+            content.addView(actions, lp(-1, -2, 0));
+        } else {
+            content.setOrientation(LinearLayout.HORIZONTAL);
+            content.setPadding(dp(11), dp(6), dp(11), dp(6));
+            LinearLayout left = new LinearLayout(this);
+            left.setOrientation(LinearLayout.VERTICAL);
+            left.addView(header);
+            LinearLayout.LayoutParams cl = lp(-1, 0, 1);
+            cl.setMargins(dp(5), dp(8), dp(5), dp(5));
+            left.addView(card, cl);
+            LinearLayout right = new LinearLayout(this);
+            right.setOrientation(LinearLayout.VERTICAL);
+            right.setPadding(dp(6), 0, 0, 0);
+            right.addView(grid, lp(-1, -2, 0));
+            right.addView(space());
+            right.addView(actions, lp(-1, -2, 0));
+            content.addView(left, lp(0, -1, 1.1f));
+            content.addView(right, lp(0, -1, 1f));
+        }
+        root.addView(content, new FrameLayout.LayoutParams(-1, -1));
+
+        buildDrawer();
+        setContentView(root);
+        getWindow().setStatusBarColor(p.bg);
+        getWindow().setNavigationBarColor(p.bg);
+        if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
+            int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            getWindow().getInsetsController().setSystemBarsAppearance(p.dark ? 0 : light, light);
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(p.dark ? 0
+                    : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+
+        if (drawerOpen) openDrawer();
+
+        refreshBatt();
+        updateClock();
+        updateGps();
+        updateTrip();
+    }
+
+    View buildHeader(boolean land) {
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(7), 0, dp(7), 0);
+
+        clock = tv("--:--", land ? 46 : 64, p.fg, font("sans-serif-light", Typeface.NORMAL));
+        date = tv("", land ? 15 : 17, p.sub, font("sans-serif", Typeface.NORMAL));
+
+        LinearLayout bat = new LinearLayout(this);
+        bat.setGravity(Gravity.CENTER_VERTICAL);
+        bat.setBackground(bgCard(p.card, 20));
+        if (!p.dark) bat.setElevation(dp(1));
+        bat.setPadding(dp(12), dp(7), dp(14), dp(7));
+        battIco = new Ico(Ico.BATT, p.fg);
+        ImageView bi = new ImageView(this);
+        bi.setImageDrawable(battIco);
+        bat.addView(bi, lp(dp(30), dp(15), 0));
+        battText = tv("--", 18, p.fg, font("sans-serif-medium", Typeface.NORMAL));
+        battText.setPadding(dp(8), 0, 0, 0);
+        bat.addView(battText);
+
+        if (land) {
+            top.addView(clock);
+            date.setPadding(dp(14), dp(6), 0, 0);
+            top.addView(date, lp(0, -2, 1));
+            top.addView(bat);
+            return top;
+        }
+        top.addView(clock, lp(0, -2, 1));
+        top.addView(bat);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(top);
+        date.setPadding(dp(9), dp(2), 0, 0);
+        col.addView(date);
+        return col;
+    }
+
+    View buildSpeedCard(boolean land) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        asCard(card, 24);
+        card.setPadding(dp(18), dp(14), dp(18), dp(14));
+
+        // üst satır: etiket + GPS durumu
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lbl = tv("HIZ", 12, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+        lbl.setLetterSpacing(0.18f);
+        row.addView(lbl, lp(0, -2, 1));
+        gpsDot = new View(this);
+        row.addView(gpsDot, lp(dp(9), dp(9), 0));
+        gpsText = tv("", 13, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+        gpsText.setPadding(dp(7), 0, 0, 0);
+        row.addView(gpsText);
+        card.addView(row);
+
+        // büyük hız
+        speed = tv("0", 120, p.line, font("sans-serif-condensed", Typeface.BOLD));
+        speed.setGravity(Gravity.CENTER);
+        speed.setMaxLines(1);
+        speed.setAutoSizeTextTypeUniformWithConfiguration(36, land ? 140 : 170, 2, TypedValue.COMPLEX_UNIT_SP);
+        card.addView(speed, lp(-1, 0, 1));
+        TextView unit = tv("km/h", 15, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+        unit.setGravity(Gravity.CENTER);
+        unit.setLetterSpacing(0.08f);
+        card.addView(unit, lp(-1, -2, 0));
+
+        View div = new View(this);
+        div.setBackgroundColor(p.line);
+        LinearLayout.LayoutParams dl = lp(-1, dp(1), 0);
+        dl.setMargins(0, dp(12), 0, dp(12));
+        card.addView(div, dl);
+
+        // istatistikler
+        LinearLayout stats = new LinearLayout(this);
+        stYol = stat(stats, "YOL");
+        stSure = stat(stats, "SÜRE");
+        stOrt = stat(stats, "ORT");
+        stMaks = stat(stats, "MAKS");
+        card.addView(stats);
+
+        card.setOnClickListener(v -> {
+            if (!hasLoc()) requestPermissions(new String[]{FINE, Manifest.permission.ACCESS_COARSE_LOCATION}, 1);
+            else if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER))
+                safeStart(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+            else if (last == null || SystemClock.elapsedRealtime() - lastFixAt > 4000)
+                toast("GPS konum arıyor. İçerideysen bulamaz: açık havaya çık, ilk seferde 1-5 dk sürebilir.");
+            else toast("Sayaçları sıfırlamak için uzun bas");
+        });
+        card.setOnLongClickListener(v -> {
+            tripM = 0; maxKmh = 0; movingMs = 0;
+            saveTrip();
+            updateTrip();
+            toast("Sayaçlar sıfırlandı");
+            return true;
+        });
+        return card;
+    }
+
+    TextView stat(LinearLayout parent, String label) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView v = tv("0", 21, p.fg, font("sans-serif-medium", Typeface.NORMAL));
+        v.setMaxLines(1);
+        TextView l = tv(label, 11, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+        l.setLetterSpacing(0.14f);
+        l.setPadding(0, dp(5), 0, 0);
+        c.addView(v);
+        c.addView(l);
+        parent.addView(c, lp(0, -2, 1));
+        return v;
+    }
+
+    void buildGridInto() {
+        if (grid == null) return;
+        grid.removeAllViews();
+        final List<View> tiles = new ArrayList<>();
+        final PackageManager pm = getPackageManager();
+        for (String[] t : APPS) {
+            final String label = t[0], key = t[1];
+            if (key.equals("#camera")) {
+                final Intent ci = new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
+                ResolveInfo ri = pm.resolveActivity(ci, 0);
+                tiles.add(appTile(label, ri != null ? ri.loadIcon(pm) : null, ri != null, v -> safeStart(ci)));
+            } else {
+                final Intent li = pm.getLaunchIntentForPackage(key);
+                Drawable ic = null;
+                try { ic = pm.getApplicationIcon(key); } catch (Exception ignored) { }
+                tiles.add(appTile(label, ic, li != null, v -> {
+                    if (li != null) safeStart(li);
+                    else toast(label + " kurulu değil");
+                }));
+            }
+        }
+        for (int r = 0; r < tiles.size(); r += 3) {
+            LinearLayout row = new LinearLayout(this);
+            for (int k = r; k < Math.min(r + 3, tiles.size()); k++) row.addView(tiles.get(k));
+            grid.addView(row, lp(-1, -2, 0));
+        }
+    }
+
+    View appTile(String label, Drawable icon, boolean enabled, View.OnClickListener cl) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER);
+        asCard(l, 20);
+        l.setPadding(dp(6), dp(12), dp(6), dp(11));
+        ImageView iv = new ImageView(this);
+        if (icon != null) iv.setImageDrawable(icon);
+        l.addView(iv, lp(dp(46), dp(46), 0));
+        TextView t = tv(label, 14, p.fg, font("sans-serif-medium", Typeface.NORMAL));
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setPadding(0, dp(8), 0, 0);
+        t.setGravity(Gravity.CENTER);
+        l.addView(t, lp(-1, -2, 0));
+        if (!enabled) l.setAlpha(0.4f);
+        l.setOnClickListener(cl);
+        LinearLayout.LayoutParams gp = lp(0, -2, 1);
+        gp.setMargins(dp(5), dp(5), dp(5), dp(5));
+        l.setLayoutParams(gp);
+        return l;
+    }
+
+    View buildActions() {
+        LinearLayout row = new LinearLayout(this);
+        int[] themeIco = {Ico.AUTO, Ico.SUN, Ico.MOON};
+        int[] orientIco = {Ico.ROT, Ico.PORT, Ico.LAND};
+        boolean keep = prefs.getBoolean("keep", true);
+
+        row.addView(action(themeIco[themeMode], THEME_LABEL[themeMode], v -> {
+            themeMode = (themeMode + 1) % 3;
+            prefs.edit().putInt("theme", themeMode).apply();
+            if (themeMode == 0) toast("Gündüz aydınlık, gece koyu");
+            buildUi();
+        }));
+        row.addView(action(orientIco[orientMode], ORIENT_LABEL[orientMode], v -> {
+            orientMode = (orientMode + 1) % 3;
+            prefs.edit().putInt("orient", orientMode).apply();
+            applyOrientation();
+            buildUi();
+        }));
+        row.addView(action(keep ? Ico.EYE : Ico.EYE_OFF, keep ? "Ekran açık" : "Ekran normal", v -> {
+            prefs.edit().putBoolean("keep", !prefs.getBoolean("keep", true)).apply();
+            applyScreen();
+            buildUi();
+        }));
+        row.addView(action(Ico.APPS, "Uygulamalar", v -> openDrawer()));
+        return row;
+    }
+
+    View action(int icoKind, String label, View.OnClickListener cl) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setGravity(Gravity.CENTER);
+        asCard(c, 18);
+        c.setPadding(dp(4), dp(10), dp(4), dp(9));
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(new Ico(icoKind, p.fg));
+        c.addView(iv, lp(dp(24), dp(24), 0));
+        TextView t = tv(label, 12, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+        t.setMaxLines(1);
+        t.setGravity(Gravity.CENTER);
+        t.setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, TypedValue.COMPLEX_UNIT_SP);
+        LinearLayout.LayoutParams tl = lp(-1, dp(15), 0);
+        tl.topMargin = dp(6);
+        c.addView(t, tl);
+        c.setOnClickListener(cl);
+        LinearLayout.LayoutParams l = lp(0, -2, 1);
+        l.setMargins(dp(5), dp(5), dp(5), dp(5));
+        c.setLayoutParams(l);
+        return c;
+    }
+
+    void applyScreen() {
+        if (prefs.getBoolean("keep", true)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    void applyOrientation() {
+        setRequestedOrientation(orientMode == 1 ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                : orientMode == 2 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_SENSOR);
+    }
+
+    // ---------- uygulama listesi ----------
+    static class App { String label; Drawable icon; Intent intent; }
+
+    void buildDrawer() {
+        drawer = new LinearLayout(this);
+        drawer.setOrientation(LinearLayout.VERTICAL);
+        drawer.setBackgroundColor(p.bg);
+        drawer.setPadding(dp(8), dp(4), dp(8), 0);
+        TextView title = tv("‹  Uygulamalar", 24, p.fg, font("sans-serif-medium", Typeface.NORMAL));
+        title.setPadding(dp(10), dp(16), dp(10), dp(16));
+        title.setOnClickListener(v -> closeDrawer());
+        drawer.addView(title);
+        drawerList = new ListView(this);
+        drawerList.setDivider(null);
+        drawerList.setSelector(bgCard(0x00000000, 14));
+        drawerList.setOnItemClickListener((pa, v, i, id) -> safeStart(((App) pa.getItemAtPosition(i)).intent));
+        drawerList.setOnItemLongClickListener((pa, v, i, id) -> {
+            App a = (App) pa.getItemAtPosition(i);
+            safeStart(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + a.intent.getComponent().getPackageName())));
+            return true;
+        });
+        drawer.addView(drawerList, lp(-1, 0, 1));
+        drawer.setVisibility(View.GONE);
+        root.addView(drawer, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    void openDrawer() {
+        drawerOpen = true;
+        drawer.setVisibility(View.VISIBLE);
+        final PackageManager pm = getPackageManager();
+        final String self = getPackageName();
+        final ListView target = drawerList;
+        new Thread(() -> {
+            Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            final List<App> apps = new ArrayList<>();
+            for (ResolveInfo ri : pm.queryIntentActivities(q, 0)) {
+                if (ri.activityInfo.packageName.equals(self)) continue;
+                App a = new App();
+                a.label = ri.loadLabel(pm).toString();
+                a.icon = ri.loadIcon(pm);
+                a.intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setClassName(ri.activityInfo.packageName, ri.activityInfo.name)
+                        .addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                apps.add(a);
+            }
+            final Collator c = Collator.getInstance(TR);
+            Collections.sort(apps, (x, y) -> c.compare(x.label, y.label));
+            h.post(() -> target.setAdapter(new AppAdapter(apps)));
+        }).start();
+    }
+
+    void closeDrawer() {
+        drawerOpen = false;
+        if (drawer != null) drawer.setVisibility(View.GONE);
+    }
+
+    class AppAdapter extends BaseAdapter {
+        final List<App> apps;
+        AppAdapter(List<App> apps) { this.apps = apps; }
+        @Override public int getCount() { return apps.size(); }
+        @Override public Object getItem(int i) { return apps.get(i); }
+        @Override public long getItemId(int i) { return i; }
+        @Override public View getView(int i, View cv, ViewGroup parent) {
+            LinearLayout row = (LinearLayout) cv;
+            if (row == null) {
+                row = new LinearLayout(MainActivity.this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                row.addView(new ImageView(MainActivity.this), lp(dp(44), dp(44), 0));
+                TextView t = tv("", 18, p.fg, font("sans-serif", Typeface.NORMAL));
+                t.setPadding(dp(16), 0, 0, 0);
+                row.addView(t);
+            }
+            App a = apps.get(i);
+            ((ImageView) row.getChildAt(0)).setImageDrawable(a.icon);
+            ((TextView) row.getChildAt(1)).setText(a.label);
+            return row;
+        }
+    }
+
+    // ---------- konum ----------
+    void startLoc() {
+        if (locOn || !hasLoc() || !resumed) return;
+        try {
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, this, Looper.getMainLooper());
+            lm.registerGnssStatusCallback(gnss, h);
+            locOn = true;
+        } catch (Exception ignored) { }
+    }
+
+    void stopLoc() {
+        if (!locOn) return;
+        lm.removeUpdates(this);
+        lm.unregisterGnssStatusCallback(gnss);
+        locOn = false;
+    }
+
+    @Override public void onLocationChanged(Location l) {
+        long now = SystemClock.elapsedRealtime();
+        if (last != null && l.getAccuracy() < 25 && last.getAccuracy() < 25) {
+            float d = last.distanceTo(l);
+            if (l.hasSpeed() && l.getSpeed() > 0.8f && d < 200) { // durunca GPS kaymasını sayma
+                tripM += d;
+                long dt = now - lastFixAt;
+                if (dt < 5000) movingMs += dt;
+            }
+        }
+        last = l;
+        lastFixAt = now;
+        lastKmh = l.hasSpeed() ? l.getSpeed() * 3.6f : 0;
+        if (l.getAccuracy() < 25 && lastKmh > maxKmh && lastKmh < 120) maxKmh = lastKmh;
+        updateGps();
+        updateTrip();
+    }
+
+    @Override public void onStatusChanged(String s, int st, Bundle e) { }
+    @Override public void onProviderEnabled(String s) { updateGps(); }
+    @Override public void onProviderDisabled(String s) { updateGps(); }
+
+    // ---------- güncellemeler ----------
+    void updateClock() {
+        if (clock == null) return;
+        Date now = new Date();
+        clock.setText(fClock.format(now));
+        date.setText(fDate.format(now));
+    }
+
+    void refreshBatt() {
+        if (battText == null || battPct < 0) return;
+        battText.setText("%" + battPct);
+        int c = charging ? p.ok : battPct <= 20 ? p.bad : p.fg;
+        battText.setTextColor(c);
+        battIco.level = battPct;
+        battIco.charging = charging;
+        battIco.levelColor = c;
+        battIco.cutColor = p.card;
+        battIco.invalidateSelf();
+    }
+
+    void gpsState(int color, String text) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        gpsDot.setBackground(g);
+        gpsText.setText(text);
+        gpsText.setTextColor(color);
+    }
+
+    void showSpeed(boolean fix) {
+        if (fix) {
+            speed.setText(String.valueOf(Math.round(lastKmh)));
+            speed.setTextColor(p.speed);
+        } else {
+            speed.setText("0");
+            speed.setTextColor(p.line);
+        }
+    }
+
+    void updateGps() {
+        if (gpsText == null) return;
+        if (!hasLoc()) { showSpeed(false); gpsState(p.bad, "Konum izni yok"); return; }
+        if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) { showSpeed(false); gpsState(p.bad, "GPS kapalı"); return; }
+        boolean fresh = last != null && SystemClock.elapsedRealtime() - lastFixAt < 4000;
+        showSpeed(fresh);
+        if (!fresh) gpsState(p.warn, satSeen == 0 ? "Uydu aranıyor"
+                : bestCn0 < 30 ? "Sinyal zayıf · 0/" + satSeen
+                : "Konum hesaplanıyor · " + satUsed + "/" + satSeen);
+        else gpsState(p.ok, String.format(TR, "%d/%d uydu · ±%d m", satUsed, satSeen, Math.round(last.getAccuracy())));
+    }
+
+    void updateTrip() {
+        if (stYol == null) return;
+        stYol.setText(val(String.format(TR, "%.1f", tripM / 1000f), "km"));
+        long min = movingMs / 60000;
+        stSure.setText(String.format(TR, "%d:%02d", min / 60, min % 60));
+        float avg = movingMs > 0 ? tripM / (movingMs / 1000f) * 3.6f : 0;
+        stOrt.setText(val(String.valueOf(Math.round(avg)), "km/h"));
+        stMaks.setText(val(String.valueOf(Math.round(maxKmh)), "km/h"));
+    }
+
+    void saveTrip() {
+        prefs.edit().putFloat("trip", tripM).putFloat("max", maxKmh).putLong("moving", movingMs).apply();
+    }
+}

@@ -1,0 +1,7 @@
+# Derleme çıktısı
+out/
+
+# İmza anahtarı: diskte kalmalı (telefondaki sürümün üstüne kurmak için aynı imza gerekir), ama depoya girmemeli
+key.jks
+*.jks
+*.keystore
