@@ -25,6 +25,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.location.GnssStatus;
 import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
@@ -41,6 +42,9 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.telephony.SmsManager;
+import android.telephony.TelephonyManager;
+import android.util.Log;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableString;
@@ -351,6 +355,7 @@ public class MainActivity extends Activity implements LocationListener {
 
     @Override public void onBackPressed() {
         if (locked) return;
+        if (sosView != null) { cancelSos(); return; }
         if (panelKind != 0) closePanel(); else closeDrawer();
     }
 
@@ -443,6 +448,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (drawerOpen) openDrawer();
         if (panelKind != 0) openPanel(panelKind);
         if (locked) showLock();
+        if (sosLeft > 0) showSos();
 
         refreshBatt();
         updateClock();
@@ -681,6 +687,11 @@ public class MainActivity extends Activity implements LocationListener {
     View buildActions() {
         LinearLayout row = new LinearLayout(this);
         row.addView(action(Ico.LOCK, "Kilit", v -> { locked = true; showLock(); }));
+        View sos = action(Ico.SOS, "SOS", v -> toast("SOS için basılı tut"));
+        sos.setOnLongClickListener(v -> { startSos(); return true; });
+        ((ImageView) ((ViewGroup) sos).getChildAt(0)).setImageDrawable(new Ico(Ico.SOS, p.bad));
+        ((TextView) ((ViewGroup) sos).getChildAt(1)).setTextColor(p.bad);
+        row.addView(sos);
         row.addView(action(Ico.SLIDERS, "Ayarlar", v -> openPanel(PANEL_SETTINGS)));
         row.addView(action(Ico.APPS, "Uygulamalar", v -> openDrawer()));
         return row;
@@ -946,6 +957,135 @@ public class MainActivity extends Activity implements LocationListener {
                 : ActivityInfo.SCREEN_ORIENTATION_SENSOR);
     }
 
+    // ---------- SOS ----------
+    static final int SOS_SECONDS = 5;
+    int sosLeft;
+    View sosView;
+    TextView sosCount;
+
+    final Runnable sosTick = new Runnable() {
+        @Override public void run() {
+            if (sosLeft <= 0) return;
+            sosLeft--;
+            if (sosLeft == 0) {
+                cancelSosView();
+                sendSos();
+                return;
+            }
+            if (sosCount != null) sosCount.setText(String.valueOf(sosLeft));
+            SpeedAlert.beep(ToneGenerator.TONE_PROP_BEEP, 150);
+            h.postDelayed(this, 1000);
+        }
+    };
+
+    boolean sosDryRun() { return Debug.has(this, "sos-dry-run"); }
+
+    String sosNumber() { return prefs.getString("sosNum", "").trim(); }
+
+    /** Uzun basınca: numara, SIM ve izin kontrolü, sonra 5 sn geri sayım. */
+    void startSos() {
+        if (sosLeft > 0) return;
+        if (sosNumber().isEmpty()) {
+            toast("Önce Ayarlar'da acil durum numarasını gir");
+            openPanel(PANEL_SETTINGS);
+            return;
+        }
+        boolean dry = sosDryRun();
+        TelephonyManager tm = getSystemService(TelephonyManager.class);
+        int sim = tm == null ? TelephonyManager.SIM_STATE_UNKNOWN : tm.getSimState();
+        if (sim != TelephonyManager.SIM_STATE_READY && !dry) {
+            dialog().setTitle(sim == TelephonyManager.SIM_STATE_ABSENT ? "SIM kart yok" : "SIM kart hazır değil")
+                    .setMessage("SOS SMS'i gönderilemez: telefonda kullanılabilir bir SIM kart yok. "
+                            + "Acil aramalar SIM olmadan da çalışır.")
+                    .setPositiveButton("112'yi ara", (d, w) -> safeStart(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))))
+                    .setNegativeButton("Kapat", null)
+                    .show();
+            return;
+        }
+        if (!dry && checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.SEND_SMS}, 3);
+            toast("SMS izni gerekli; izin verdikten sonra yeniden basılı tut");
+            return;
+        }
+        sosLeft = SOS_SECONDS;
+        showSos();
+        SpeedAlert.beep(ToneGenerator.TONE_PROP_BEEP, 150);
+        h.removeCallbacks(sosTick);
+        h.postDelayed(sosTick, 1000);
+    }
+
+    void showSos() {
+        if (sosView != null) root.removeView(sosView);
+        LinearLayout ov = new LinearLayout(this);
+        ov.setOrientation(LinearLayout.VERTICAL);
+        ov.setGravity(Gravity.CENTER);
+        ov.setBackgroundColor(0xF2B71C1C);
+        ov.setClickable(true);
+        ov.setPadding(dp(24), dp(24), dp(24), dp(24));
+        boolean land = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        TextView t = tv("SOS gönderiliyor", land ? 22 : 26, 0xFFFFFFFF, font("sans-serif-medium", Typeface.BOLD));
+        t.setGravity(Gravity.CENTER);
+        ov.addView(t);
+        sosCount = tv(String.valueOf(sosLeft), land ? 84 : 150, 0xFFFFFFFF, font("sans-serif-condensed", Typeface.BOLD));
+        sosCount.setGravity(Gravity.CENTER);
+        ov.addView(sosCount, lp(-2, -2, 0));
+        TextView n = tv(sosNumber() + (sosDryRun() ? "  (test: gönderilmez)" : ""), 18, 0xE6FFFFFF,
+                font("sans-serif", Typeface.NORMAL));
+        n.setGravity(Gravity.CENTER);
+        n.setPadding(0, 0, 0, dp(land ? 14 : 28));
+        ov.addView(n);
+        TextView cancel = tv("İPTAL", 30, 0xFFB71C1C, font("sans-serif-medium", Typeface.BOLD));
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setBackground(bgFill(0xFFFFFFFF, 28, 0));
+        cancel.setOnClickListener(v -> cancelSos());
+        LinearLayout.LayoutParams cl = lp(land ? dp(420) : -1, dp(land ? 76 : 96), 0);
+        ov.addView(cancel, cl);
+        sosView = ov;
+        root.addView(ov, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    void cancelSosView() {
+        if (sosView != null && root != null) root.removeView(sosView);
+        sosView = null;
+        sosCount = null;
+    }
+
+    void cancelSos() {
+        h.removeCallbacks(sosTick);
+        sosLeft = 0;
+        cancelSosView();
+        toast("SOS iptal edildi");
+    }
+
+    void sendSos() {
+        String num = sosNumber();
+        Location l = last;
+        if (l == null && hasLoc()) {
+            try { l = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER); } catch (Exception ignored) { }
+        }
+        StringBuilder m = new StringBuilder("SOS! Bisikletteyim, yardıma ihtiyacım var.");
+        if (l != null) {
+            long ageMin = (System.currentTimeMillis() - l.getTime()) / 60000;
+            m.append(String.format(Locale.US, " Konumum: https://www.openstreetmap.org/?mlat=%.5f&mlon=%.5f#map=17/%.5f/%.5f",
+                    l.getLatitude(), l.getLongitude(), l.getLatitude(), l.getLongitude()));
+            m.append(String.format(TR, " (±%d m%s)", Math.round(l.getAccuracy()), ageMin >= 2 ? ", " + ageMin + " dk önce" : ""));
+        } else m.append(" Konumum bilinmiyor.");
+        if (sosDryRun()) {
+            Log.w("BisikletSOS", "TEST (gönderilmedi) -> " + num + ": " + m);
+            toast("Test: SMS gönderilmedi, log'a yazıldı");
+            return;
+        }
+        try {
+            SmsManager sm = Build.VERSION.SDK_INT >= 31 ? getSystemService(SmsManager.class) : SmsManager.getDefault();
+            sm.sendMultipartTextMessage(num, null, sm.divideMessage(m.toString()), null, null);
+            longToast("SOS SMS'i gönderildi: " + num);
+        } catch (Exception e) {
+            dialog().setTitle("SMS gönderilemedi").setMessage(String.valueOf(e.getMessage()))
+                    .setPositiveButton("112'yi ara", (d, w) -> safeStart(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))))
+                    .setNegativeButton("Kapat", null).show();
+        }
+    }
+
     // ---------- dokunma kilidi ----------
     static final long UNLOCK_MS = 2000;
     boolean locked;
@@ -1082,6 +1222,21 @@ public class MainActivity extends Activity implements LocationListener {
             applyScreen();
             buildUi();
         }));
+
+        body.addView(section("HIZ UYARISI"));
+        body.addView(setRow("Eşiği aşınca bip", SpeedAlert.on(prefs) ? "Açık" : "Kapalı", v -> {
+            prefs.edit().putBoolean("alertOn", !SpeedAlert.on(prefs)).apply();
+            openPanel(PANEL_SETTINGS);
+        }));
+        body.addView(editRow("Hız eşiği (km/h)", "35", "alertKmh", "35", InputType.TYPE_CLASS_NUMBER));
+
+        body.addView(section("SOS"));
+        body.addView(editRow("Acil durum numarası", "ör. 05xx xxx xx xx", "sosNum", "", InputType.TYPE_CLASS_PHONE));
+        TextView sn = tv("SOS düğmesine uzun basınca 5 sn geri sayım başlar; iptal etmezsen bu numaraya konumunla "
+                + "SMS gider. SIM kart gerekir.", 13, p.sub, font("sans-serif", Typeface.NORMAL));
+        sn.setPadding(dp(6), 0, dp(6), 0);
+        sn.setLineSpacing(dp(2), 1);
+        body.addView(sn);
 
         body.addView(section("BİLGİ"));
         body.addView(setRow("Hava durumu (Open-Meteo)", prefs.getBoolean("weather", true) ? "Açık" : "Kapalı", v -> {
@@ -1342,6 +1497,7 @@ public class MainActivity extends Activity implements LocationListener {
         last = l;
         lastFixAt = now;
         lastKmh = l.hasSpeed() ? l.getSpeed() * 3.6f : 0;
+        SpeedAlert.check(prefs, lastKmh, l.getAccuracy());
         updateGps();
         // rakım arka planda çözülür; sürüş yokken sayaçları burası, sürüşte RideService sayar
         alti.resolve(l, h, (loc, a) -> {
@@ -1386,7 +1542,7 @@ public class MainActivity extends Activity implements LocationListener {
     void showSpeed(boolean fix) {
         if (fix) {
             speed.setText(String.valueOf(Math.round(lastKmh)));
-            speed.setTextColor(p.speed);
+            speed.setTextColor(SpeedAlert.over(prefs, lastKmh) ? p.bad : p.speed);
         } else {
             speed.setText("0");
             speed.setTextColor(p.line);

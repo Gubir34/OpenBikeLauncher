@@ -116,6 +116,7 @@ public class RideService extends Service implements LocationListener {
         alti.resolve(l, h, (loc, a) -> {
             if (!running) return;
             t.onLocation(loc, a, true);
+            SpeedAlert.check(prefs, loc.hasSpeed() ? loc.getSpeed() * 3.6f : 0, loc.getAccuracy());
             t.save(prefs);
             String txt = text();
             if (!txt.equals(shown)) nm.notify(NID, note(txt));
