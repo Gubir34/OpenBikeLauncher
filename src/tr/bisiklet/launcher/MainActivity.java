@@ -2,6 +2,8 @@ package tr.bisiklet.launcher;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -55,6 +57,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 
 /** Bisiklet ana ekranı: saat, pil, GPS hızı, sürüş istatistikleri, büyük kısayollar. Aydınlık/koyu tema, dikey/yatay düzen. */
 public class MainActivity extends Activity implements LocationListener {
@@ -82,6 +85,8 @@ public class MainActivity extends Activity implements LocationListener {
     static final Locale TR = new Locale("tr", "TR");
     static final String[] THEME_LABEL = {"Oto tema", "Aydınlık", "Koyu"};
     static final String[] ORIENT_LABEL = {"Oto döner", "Dikey", "Yatay"};
+    static final String OT = "de.dennisguse.opentracks";
+    static final String NOTIF = "android.permission.POST_NOTIFICATIONS";
 
     static final String[][] APPS = {
             {"Harita", "net.osmand.plus"},
@@ -104,16 +109,19 @@ public class MainActivity extends Activity implements LocationListener {
     FrameLayout root;
     LinearLayout drawer;
     ListView drawerList;
-    TextView clock, date, battText, speed, gpsText, stYol, stSure, stOrt, stMaks;
+    TextView clock, date, battText, speed, gpsText, stYol, stSure, stOrt, stMaks, sunChip, rideText;
     View gpsDot;
+    LinearLayout rideBtn;
+    ImageView rideIco;
     Ico battIco;
 
     // durum
     Location last;
-    long lastFixAt, movingMs;
+    long lastFixAt, movingMs, lastRideTap;
     float tripM, maxKmh, lastKmh, bestCn0;
     int satUsed, satSeen, battPct = -1, themeMode, orientMode, tickCount;
-    boolean charging, resumed, locOn, drawerOpen;
+    boolean charging, resumed, locOn, drawerOpen, ride;
+    double sunLat = 41.0, sunLon = 29.0; // konum yoksa İstanbul
 
     final GnssStatus.Callback gnss = new GnssStatus.Callback() {
         @Override public void onSatelliteStatusChanged(GnssStatus s) {
@@ -134,6 +142,8 @@ public class MainActivity extends Activity implements LocationListener {
         @Override public void run() {
             updateClock();
             updateGps();
+            updateSun();
+            if (ride) { loadTrip(); updateTrip(); }
             if (++tickCount % 30 == 0 && themeMode == 0 && wantDark() != p.dark) buildUi();
             if (resumed) h.postDelayed(this, 1000);
         }
@@ -165,11 +175,13 @@ public class MainActivity extends Activity implements LocationListener {
         return t;
     }
 
-    Drawable bgCard(int color, float radiusDp) {
+    Drawable bgCard(int color, float radiusDp) { return bgFill(color, radiusDp, p.stroke); }
+
+    Drawable bgFill(int color, float radiusDp, int stroke) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
         g.setCornerRadius(dp(radiusDp));
-        if (p.stroke != 0) g.setStroke(dp(1), p.stroke);
+        if (stroke != 0) g.setStroke(dp(1), stroke);
         GradientDrawable mask = new GradientDrawable();
         mask.setColor(0xFFFFFFFF);
         mask.setCornerRadius(dp(radiusDp));
@@ -218,37 +230,54 @@ public class MainActivity extends Activity implements LocationListener {
         return !isDay();
     }
 
-    /** Konuma göre yaklaşık gün doğumu/batımı (±15 dk). Konum yoksa İstanbul kabul edilir. */
     boolean isDay() {
-        double lat = 41.0, lon = 29.0;
+        long now = System.currentTimeMillis();
+        long[] s = sunTimes(now);
+        return now >= s[0] && now < s[1];
+    }
+
+    /** Konum biliniyorsa onu, yoksa son bilinen GPS konumunu güneş hesabı için sakla. */
+    void initSunPos() {
         Location l = last;
         if (l == null && hasLoc()) {
             try { l = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER); } catch (Exception ignored) { }
         }
-        if (l != null) { lat = l.getLatitude(); lon = l.getLongitude(); }
-        int n = Calendar.getInstance().get(Calendar.DAY_OF_YEAR);
+        if (l != null) { sunLat = l.getLatitude(); sunLon = l.getLongitude(); }
+    }
+
+    /**
+     * Şu ana en yakın güneş öğlesine göre gün doğumu ve gün batımı (epoch ms, yaklaşık ±5 dk).
+     * now bu ikisi arasındaysa gündüzdür. Kutup gününde {-∞, +∞}, kutup gecesinde {öğle, öğle} döner.
+     */
+    long[] sunTimes(long now) {
+        Calendar utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        utc.setTimeInMillis(now);
+        int n = utc.get(Calendar.DAY_OF_YEAR);
         double decl = Math.toRadians(-23.44 * Math.cos(2 * Math.PI / 365.0 * (n + 10)));
-        double phi = Math.toRadians(lat);
+        double b = 2 * Math.PI / 365.0 * (n - 81);
+        double eotMin = 9.87 * Math.sin(2 * b) - 7.53 * Math.cos(b) - 1.5 * Math.sin(b); // zaman denklemi
+        final long day = 86400000L;
+        long noon = now - now % day + Math.round((12 - sunLon / 15.0 - eotMin / 60.0) * 3600000.0);
+        while (noon - now > day / 2) noon -= day;
+        while (now - noon > day / 2) noon += day;
+        double phi = Math.toRadians(sunLat);
         double cosH = (Math.sin(Math.toRadians(-0.83)) - Math.sin(phi) * Math.sin(decl)) / (Math.cos(phi) * Math.cos(decl));
-        if (cosH < -1) return true;
-        if (cosH > 1) return false;
-        double half = Math.toDegrees(Math.acos(cosH)) / 15.0;
-        double rise = 12 - lon / 15.0 - half;
-        double nowUtc = (System.currentTimeMillis() % 86400000L) / 3600000.0;
-        double since = ((nowUtc - rise) % 24 + 24) % 24;
-        return since < 2 * half;
+        if (cosH < -1) return new long[]{Long.MIN_VALUE / 2, Long.MAX_VALUE / 2};
+        if (cosH > 1) return new long[]{noon, noon};
+        long half = Math.round(Math.toDegrees(Math.acos(cosH)) / 15.0 * 3600000.0);
+        return new long[]{noon - half, noon + half};
     }
 
     // ---------- yaşam döngüsü ----------
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("p", MODE_PRIVATE);
-        tripM = prefs.getFloat("trip", 0);
-        maxKmh = prefs.getFloat("max", 0);
-        movingMs = prefs.getLong("moving", 0);
+        loadTrip();
         themeMode = prefs.getInt("theme", 0);
         orientMode = prefs.getInt("orient", 0);
+        ride = prefs.getBoolean("ride", false);
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+        initSunPos();
         applyOrientation();
         applyScreen();
         buildUi();
@@ -258,6 +287,9 @@ public class MainActivity extends Activity implements LocationListener {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        initSunPos();
+        // uygulama güncellendiyse ya da telefon yeniden başladıysa yarım kalan sürüşün sayacını sürdür
+        if (ride && !RideService.running && hasLoc()) startRideService();
         if (wantDark() != p.dark) buildUi(); else buildGridInto();
         registerReceiver(battRx, new IntentFilter(Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED);
         startLoc();
@@ -271,7 +303,7 @@ public class MainActivity extends Activity implements LocationListener {
         h.removeCallbacks(tick);
         try { unregisterReceiver(battRx); } catch (Exception ignored) { }
         stopLoc();
-        saveTrip();
+        if (!ride) saveTrip(); // sürüşte sayaçları servis yazar
     }
 
     @Override public void onConfigurationChanged(Configuration c) {
@@ -287,6 +319,7 @@ public class MainActivity extends Activity implements LocationListener {
     @Override public void onBackPressed() { closeDrawer(); }
 
     @Override public void onRequestPermissionsResult(int rc, String[] perms, int[] r) {
+        initSunPos();
         startLoc();
         updateGps();
     }
@@ -307,6 +340,7 @@ public class MainActivity extends Activity implements LocationListener {
         grid.setOrientation(LinearLayout.VERTICAL);
         buildGridInto();
         View actions = buildActions();
+        View rideView = buildRideBtn();
 
         LinearLayout content = new LinearLayout(this);
         if (!land) {
@@ -316,6 +350,9 @@ public class MainActivity extends Activity implements LocationListener {
             LinearLayout.LayoutParams cl = lp(-1, 0, 1);
             cl.setMargins(dp(5), dp(12), dp(5), dp(6));
             content.addView(card, cl);
+            LinearLayout.LayoutParams rl = lp(-1, -2, 0);
+            rl.setMargins(dp(5), 0, dp(5), dp(5));
+            content.addView(rideView, rl);
             content.addView(grid, lp(-1, -2, 0));
             content.addView(actions, lp(-1, -2, 0));
         } else {
@@ -332,6 +369,9 @@ public class MainActivity extends Activity implements LocationListener {
             right.setPadding(dp(6), 0, 0, 0);
             right.addView(grid, lp(-1, -2, 0));
             right.addView(space());
+            LinearLayout.LayoutParams rl = lp(-1, -2, 0);
+            rl.setMargins(dp(5), dp(5), dp(5), dp(5));
+            right.addView(rideView, rl);
             right.addView(actions, lp(-1, -2, 0));
             content.addView(left, lp(0, -1, 1.1f));
             content.addView(right, lp(0, -1, 1f));
@@ -356,6 +396,7 @@ public class MainActivity extends Activity implements LocationListener {
         updateClock();
         updateGps();
         updateTrip();
+        updateSun();
     }
 
     View buildHeader(boolean land) {
@@ -379,15 +420,34 @@ public class MainActivity extends Activity implements LocationListener {
         battText.setPadding(dp(8), 0, 0, 0);
         bat.addView(battText);
 
+        // sağ sütun: pil + gün batımı uyarısı (gerekmedikçe gizli)
+        LinearLayout side = new LinearLayout(this);
+        side.setOrientation(LinearLayout.VERTICAL);
+        side.setGravity(Gravity.END);
+        side.addView(bat);
+        sunChip = tv("", 13, p.warn, font("sans-serif-medium", Typeface.BOLD));
+        sunChip.setGravity(Gravity.CENTER);
+        sunChip.setMaxWidth(dp(land ? 120 : 150));
+        sunChip.setLineSpacing(dp(2), 1);
+        sunChip.setPadding(dp(11), dp(5), dp(11), dp(5));
+        GradientDrawable sg = new GradientDrawable();
+        sg.setColor((p.warn & 0x00FFFFFF) | (p.dark ? 0x2E000000 : 0x1F000000));
+        sg.setCornerRadius(dp(14));
+        sunChip.setBackground(sg);
+        sunChip.setVisibility(View.GONE);
+        LinearLayout.LayoutParams sl = lp(-2, -2, 0);
+        sl.topMargin = dp(6);
+        side.addView(sunChip, sl);
+
         if (land) {
             top.addView(clock);
             date.setPadding(dp(14), dp(6), 0, 0);
             top.addView(date, lp(0, -2, 1));
-            top.addView(bat);
+            top.addView(side);
             return top;
         }
         top.addView(clock, lp(0, -2, 1));
-        top.addView(bat);
+        top.addView(side);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.addView(top);
@@ -451,6 +511,9 @@ public class MainActivity extends Activity implements LocationListener {
         card.setOnLongClickListener(v -> {
             tripM = 0; maxKmh = 0; movingMs = 0;
             saveTrip();
+            if (ride && RideService.running) {
+                try { startService(new Intent(this, RideService.class).setAction(RideService.RESET)); } catch (Exception ignored) { }
+            }
             updateTrip();
             toast("Sayaçlar sıfırlandı");
             return true;
@@ -506,14 +569,14 @@ public class MainActivity extends Activity implements LocationListener {
         l.setOrientation(LinearLayout.VERTICAL);
         l.setGravity(Gravity.CENTER);
         asCard(l, 20);
-        l.setPadding(dp(6), dp(12), dp(6), dp(11));
+        l.setPadding(dp(6), dp(9), dp(6), dp(9));
         ImageView iv = new ImageView(this);
         if (icon != null) iv.setImageDrawable(icon);
-        l.addView(iv, lp(dp(46), dp(46), 0));
+        l.addView(iv, lp(dp(42), dp(42), 0));
         TextView t = tv(label, 14, p.fg, font("sans-serif-medium", Typeface.NORMAL));
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
-        t.setPadding(0, dp(8), 0, 0);
+        t.setPadding(0, dp(6), 0, 0);
         t.setGravity(Gravity.CENTER);
         l.addView(t, lp(-1, -2, 0));
         if (!enabled) l.setAlpha(0.4f);
@@ -573,6 +636,119 @@ public class MainActivity extends Activity implements LocationListener {
         c.setLayoutParams(l);
         return c;
     }
+
+    // ---------- sürüş ----------
+    View buildRideBtn() {
+        rideBtn = new LinearLayout(this);
+        rideBtn.setGravity(Gravity.CENTER);
+        rideBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        rideIco = new ImageView(this);
+        rideBtn.addView(rideIco, lp(dp(20), dp(20), 0));
+        rideText = tv("", 19, 0, font("sans-serif-medium", Typeface.BOLD));
+        rideText.setMaxLines(1);
+        rideText.setPadding(dp(12), 0, 0, 0);
+        rideBtn.addView(rideText);
+        rideBtn.setOnClickListener(v -> toggleRide());
+        refreshRideBtn();
+        return rideBtn;
+    }
+
+    void refreshRideBtn() {
+        if (rideBtn == null) return;
+        int bg = ride ? p.bad : p.acc;
+        int fg = p.dark ? 0xFF0D0F12 : 0xFFFFFFFF;
+        rideBtn.setBackground(bgFill(bg, 18, 0));
+        if (!p.dark) rideBtn.setElevation(dp(1.5f));
+        rideIco.setImageDrawable(new Ico(ride ? Ico.STOP : Ico.PLAY, fg));
+        rideText.setText(ride ? "Sürüşü durdur" : "Sürüşü başlat");
+        rideText.setTextColor(fg);
+    }
+
+    AlertDialog.Builder dialog() {
+        return new AlertDialog.Builder(this, p.dark ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert);
+    }
+
+    void toggleRide() {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastRideTap < 1200) return; // sarsıntıda çift dokunmayı yut
+        lastRideTap = now;
+        if (ride) {
+            dialog().setTitle("Sürüş durdurulsun mu?")
+                    .setMessage("Sayaç ve OpenTracks kaydı durur.")
+                    .setPositiveButton("Durdur", (d, w) -> stopRide())
+                    .setNegativeButton("Vazgeç", null)
+                    .show();
+            return;
+        }
+        if (!hasLoc()) {
+            requestPermissions(new String[]{FINE, Manifest.permission.ACCESS_COARSE_LOCATION}, 1);
+            toast("Sürüş için konum izni gerekli");
+            return;
+        }
+        if (tripM >= 50 || movingMs >= 60000) {
+            dialog().setTitle("Yeni sürüş")
+                    .setMessage(String.format(TR, "Sayaçlarda %.1f km var. Sıfırlansın mı?", tripM / 1000f))
+                    .setPositiveButton("Sıfırla", (d, w) -> startRide(true))
+                    .setNeutralButton("Üstüne ekle", (d, w) -> startRide(false))
+                    .setNegativeButton("Vazgeç", null)
+                    .show();
+        } else startRide(true);
+    }
+
+    void startRide(boolean reset) {
+        if (reset) { tripM = 0; maxKmh = 0; movingMs = 0; }
+        saveTrip(); // servis bu değerlerden devam eder
+        ride = true;
+        prefs.edit().putBoolean("ride", true).putLong("rideStart", System.currentTimeMillis()).apply();
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(NOTIF) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{NOTIF}, 2);
+        startRideService();
+        openTracks(true);
+        refreshRideBtn();
+        updateTrip();
+    }
+
+    void stopRide() {
+        ride = false;
+        prefs.edit().putBoolean("ride", false).apply();
+        stopService(new Intent(this, RideService.class));
+        loadTrip(); // servisin son yazdığı değerler
+        openTracks(false);
+        refreshRideBtn();
+        updateTrip();
+    }
+
+    void startRideService() {
+        try {
+            startForegroundService(new Intent(this, RideService.class));
+        } catch (Exception e) {
+            toast("Arka plan sayacı başlatılamadı");
+        }
+    }
+
+    /** OpenTracks Public API: kaydı başlat/durdur. OpenTracks'te Ayarlar › Public API açık olmalı. */
+    void openTracks(boolean start) {
+        Intent i = new Intent().setClassName(OT, OT + ".publicapi." + (start ? "StartRecording" : "StopRecording"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            if (start) longToast("OpenTracks kurulu değil. Yalnızca launcher sayacı çalışıyor.");
+            return;
+        } catch (Exception e) {
+            if (start) longToast("OpenTracks kaydı başlatılamadı: OpenTracks › Ayarlar › Public API'yi aç. Launcher sayacı yine de çalışıyor.");
+            return;
+        }
+        // OpenTracks, Public API kapalıysa isteği sessizce reddedebilir; bunu buradan anlayamayız. İlk birkaç sürüşte hatırlat.
+        int hints = prefs.getInt("otHints", 0);
+        if (start && hints < 3) {
+            prefs.edit().putInt("otHints", hints + 1).apply();
+            longToast("Kayıt başlamazsa: OpenTracks › Ayarlar › Public API'yi aç");
+        }
+    }
+
+    void longToast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
     void applyScreen() {
         if (prefs.getBoolean("keep", true)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -685,7 +861,9 @@ public class MainActivity extends Activity implements LocationListener {
 
     @Override public void onLocationChanged(Location l) {
         long now = SystemClock.elapsedRealtime();
-        if (last != null && l.getAccuracy() < 25 && last.getAccuracy() < 25) {
+        sunLat = l.getLatitude();
+        sunLon = l.getLongitude();
+        if (!ride && last != null && l.getAccuracy() < 25 && last.getAccuracy() < 25) { // sürüşte RideService sayar
             float d = last.distanceTo(l);
             if (l.hasSpeed() && l.getSpeed() > 0.8f && d < 200) { // durunca GPS kaymasını sayma
                 tripM += d;
@@ -696,7 +874,7 @@ public class MainActivity extends Activity implements LocationListener {
         last = l;
         lastFixAt = now;
         lastKmh = l.hasSpeed() ? l.getSpeed() * 3.6f : 0;
-        if (l.getAccuracy() < 25 && lastKmh > maxKmh && lastKmh < 120) maxKmh = lastKmh;
+        if (!ride && l.getAccuracy() < 25 && lastKmh > maxKmh && lastKmh < 120) maxKmh = lastKmh;
         updateGps();
         updateTrip();
     }
@@ -764,6 +942,27 @@ public class MainActivity extends Activity implements LocationListener {
         float avg = movingMs > 0 ? tripM / (movingMs / 1000f) * 3.6f : 0;
         stOrt.setText(val(String.valueOf(Math.round(avg)), "km/h"));
         stMaks.setText(val(String.valueOf(Math.round(maxKmh)), "km/h"));
+    }
+
+    void updateSun() {
+        if (sunChip == null) return;
+        long now = System.currentTimeMillis();
+        long[] s = sunTimes(now);
+        String t = null;
+        if (now < s[0] || now >= s[1]) t = "Hava karardı · ışıklarını aç";
+        else if (s[1] - now < 3600000L) t = "Gün batımına " + ((s[1] - now + 59999) / 60000) + " dk";
+        if (t == null) {
+            if (sunChip.getVisibility() != View.GONE) sunChip.setVisibility(View.GONE);
+            return;
+        }
+        if (!t.contentEquals(sunChip.getText())) sunChip.setText(t);
+        if (sunChip.getVisibility() != View.VISIBLE) sunChip.setVisibility(View.VISIBLE);
+    }
+
+    void loadTrip() {
+        tripM = prefs.getFloat("trip", 0);
+        maxKmh = prefs.getFloat("max", 0);
+        movingMs = prefs.getLong("moving", 0);
     }
 
     void saveTrip() {
