@@ -11,13 +11,14 @@ import android.graphics.drawable.Drawable;
 
 /** Kaynak dosyası gerektirmeyen, kodla çizilen tek renkli ikonlar. */
 class Ico extends Drawable {
-    static final int SUN = 0, MOON = 1, AUTO = 2, APPS = 3, EYE = 4, EYE_OFF = 5, PORT = 6, LAND = 7, ROT = 8, BATT = 9, PLAY = 10, STOP = 11, PREV = 12, PLAY_PAUSE = 13, NEXT = 14;
+    static final int SUN = 0, MOON = 1, AUTO = 2, APPS = 3, EYE = 4, EYE_OFF = 5, PORT = 6, LAND = 7, ROT = 8, BATT = 9, PLAY = 10, STOP = 11, PREV = 12, PLAY_PAUSE = 13, NEXT = 14, ARROW = 15;
 
     final int kind;
     final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     int level = 100;          // BATT için
     boolean charging;         // BATT için
     int levelColor, cutColor; // BATT için
+    float rot;                // ARROW için: derece, 0 = yukarı
 
     Ico(int kind, int color) {
         this.kind = kind;
@@ -99,6 +100,22 @@ class Ico extends Drawable {
                 t.lineTo(cx - w * 0.26f, cy + w * 0.36f);
                 t.close();
                 c.drawPath(t, fill);
+                break;
+            }
+            case ARROW: {
+                c.save();
+                c.rotate(rot, cx, cy);
+                Path a = new Path();
+                a.moveTo(cx, cy - w * 0.42f);
+                a.lineTo(cx + w * 0.3f, cy + w * 0.02f);
+                a.lineTo(cx + w * 0.09f, cy + w * 0.02f);
+                a.lineTo(cx + w * 0.09f, cy + w * 0.42f);
+                a.lineTo(cx - w * 0.09f, cy + w * 0.42f);
+                a.lineTo(cx - w * 0.09f, cy + w * 0.02f);
+                a.lineTo(cx - w * 0.3f, cy + w * 0.02f);
+                a.close();
+                c.drawPath(a, fill);
+                c.restore();
                 break;
             }
             case PREV:

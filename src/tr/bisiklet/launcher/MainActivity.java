@@ -112,7 +112,8 @@ public class MainActivity extends Activity implements LocationListener {
     LinearLayout drawer;
     ListView drawerList;
     TextView clock, date, battText, speed, gpsText, stYol, stSure, stOrt, stMaks, sunChip, rideText;
-    TextView stAlt, stSlope, stClimb;
+    TextView stAlt, stSlope, stClimb, stWx, stWxLbl, stWind, stWindLbl;
+    Ico windIco;
     View gpsDot;
     LinearLayout rideBtn;
     ImageView rideIco;
@@ -123,6 +124,10 @@ public class MainActivity extends Activity implements LocationListener {
     long lastFixAt, lastRideTap;
     float lastKmh, bestCn0;
     final Track t = new Track(); // sayaçlar + rakım/eğim
+    final Weather wx = new Weather();
+    boolean posKnown, wxBusy;
+    long lastWxTry, headingAt;
+    float heading = Float.NaN;
     Alti alti;
     int satUsed, satSeen, battPct = -1, themeMode, orientMode, tickCount;
     boolean charging, resumed, locOn, drawerOpen, ride;
@@ -149,6 +154,8 @@ public class MainActivity extends Activity implements LocationListener {
             updateGps();
             updateSun();
             if (ride) { loadTrip(); updateTrip(); }
+            if (tickCount % 30 == 0) maybeFetchWeather();
+            updateWeather();
             if (++tickCount % 30 == 0 && themeMode == 0 && wantDark() != p.dark) buildUi();
             if (resumed) h.postDelayed(this, 1000);
         }
@@ -247,7 +254,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (l == null && hasLoc()) {
             try { l = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER); } catch (Exception ignored) { }
         }
-        if (l != null) { sunLat = l.getLatitude(); sunLon = l.getLongitude(); }
+        if (l != null) { sunLat = l.getLatitude(); sunLon = l.getLongitude(); posKnown = true; }
     }
 
     /**
@@ -278,6 +285,7 @@ public class MainActivity extends Activity implements LocationListener {
         super.onCreate(b);
         prefs = getSharedPreferences("p", MODE_PRIVATE);
         loadTrip();
+        wx.load(prefs);
         themeMode = prefs.getInt("theme", 0);
         orientMode = prefs.getInt("orient", 0);
         ride = prefs.getBoolean("ride", false);
@@ -542,6 +550,30 @@ public class MainActivity extends Activity implements LocationListener {
         stAlt = stat(row, "RAKIM", 17);
         stSlope = stat(row, "EĞİM", 17);
         stClimb = stat(row, "TIRMANIŞ", 17);
+        stWx = stat(row, "HAVA", 17);
+        stWxLbl = (TextView) ((ViewGroup) stWx.getParent()).getChildAt(1);
+        // rüzgar: sürüş yönüne göre dönen ok + hız
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        windIco = new Ico(Ico.ARROW, p.fg);
+        ImageView wi = new ImageView(this);
+        wi.setImageDrawable(windIco);
+        top.addView(wi, lp(dp(15), dp(15), 0));
+        stWind = tv("–", 17, p.fg, font("sans-serif-medium", Typeface.NORMAL));
+        stWind.setMaxLines(1);
+        stWind.setPadding(dp(3), 0, 0, 0);
+        top.addView(stWind);
+        c.addView(top);
+        stWindLbl = tv("RÜZGAR", 10, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+        stWindLbl.setLetterSpacing(0.05f);
+        stWindLbl.setMaxLines(1);
+        stWindLbl.setPadding(0, dp(5), 0, 0);
+        c.addView(stWindLbl);
+        row.addView(c, lp(0, -2, 1.25f));
+        updateWeather();
         return row;
     }
 
@@ -553,8 +585,10 @@ public class MainActivity extends Activity implements LocationListener {
         c.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView v = tv("–", sp, p.fg, font("sans-serif-medium", Typeface.NORMAL));
         v.setMaxLines(1);
-        TextView l = tv(label, 11, p.sub, font("sans-serif-medium", Typeface.NORMAL));
-        l.setLetterSpacing(0.14f);
+        boolean small = sp < 20; // bilgi satırı: 5 hücre yan yana
+        TextView l = tv(label, small ? 10 : 11, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+        l.setLetterSpacing(small ? 0.05f : 0.14f);
+        l.setMaxLines(1);
         l.setPadding(0, dp(5), 0, 0);
         c.addView(v);
         c.addView(l);
@@ -916,6 +950,8 @@ public class MainActivity extends Activity implements LocationListener {
         long now = SystemClock.elapsedRealtime();
         sunLat = l.getLatitude();
         sunLon = l.getLongitude();
+        if (!posKnown) { posKnown = true; maybeFetchWeather(); }
+        if (l.hasBearing() && l.hasSpeed() && l.getSpeed() > 1.5f) { heading = l.getBearing(); headingAt = now; }
         last = l;
         lastFixAt = now;
         lastKmh = l.hasSpeed() ? l.getSpeed() * 3.6f : 0;
@@ -1014,6 +1050,58 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     void loadTrip() { t.load(prefs); }
+
+    // ---------- hava ----------
+    void maybeFetchWeather() {
+        if (!prefs.getBoolean("weather", true) || !posKnown || wxBusy) return;
+        long now = System.currentTimeMillis();
+        if (now - wx.at < Weather.REFRESH_MS || now - lastWxTry < Weather.RETRY_MS) return;
+        lastWxTry = now;
+        wxBusy = true;
+        final double lat = sunLat, lon = sunLon;
+        new Thread(() -> {
+            Weather w = null;
+            try { w = Weather.fetch(lat, lon); } catch (Exception ignored) { } // çevrimdışı: eski veri kalır
+            final Weather r = w;
+            h.post(() -> {
+                wxBusy = false;
+                if (r == null) return;
+                wx.tempC = r.tempC; wx.rainPct = r.rainPct; wx.windKmh = r.windKmh; wx.windFromDeg = r.windFromDeg; wx.at = r.at;
+                wx.save(prefs);
+                updateWeather();
+            });
+        }).start();
+    }
+
+    void updateWeather() {
+        if (stWx == null) return;
+        boolean on = prefs.getBoolean("weather", true);
+        if (!on || !wx.has()) {
+            stWx.setText("–");
+            stWxLbl.setText("HAVA");
+            stWind.setText("–");
+            stWindLbl.setText("RÜZGAR");
+            windIco.setAlpha(0);
+            windIco.invalidateSelf();
+            return;
+        }
+        String temp = Math.round(wx.tempC) + "°";
+        if (wx.rainPct >= 0) {
+            SpannableString sp = new SpannableString(temp + " %" + wx.rainPct);
+            sp.setSpan(new RelativeSizeSpan(0.62f), temp.length(), sp.length(), 0);
+            sp.setSpan(new ForegroundColorSpan(wx.rainPct >= 50 ? p.warn : p.sub), temp.length(), sp.length(), 0);
+            stWx.setText(sp);
+        } else stWx.setText(temp);
+        long ageMin = (System.currentTimeMillis() - wx.at) / 60000;
+        stWxLbl.setText(ageMin < 45 ? "HAVA" : ageMin < 120 ? ageMin + " DK ÖNCE" : (ageMin / 60) + " SA ÖNCE");
+        boolean head = !Float.isNaN(heading) && SystemClock.elapsedRealtime() - headingAt < 30000;
+        float hd = head ? heading : Float.NaN;
+        stWind.setText(val(String.valueOf(Math.round(wx.windKmh)), "km/h"));
+        stWindLbl.setText(Weather.relative(wx.windFromDeg, hd));
+        windIco.setAlpha(255);
+        windIco.rot = wx.windFromDeg + 180 - (head ? hd : 0); // okun ucu rüzgarın gittiği yön; yukarı = gidiş yönü (yoksa kuzey)
+        windIco.invalidateSelf();
+    }
 
     void saveTrip() { t.save(prefs); }
 }
