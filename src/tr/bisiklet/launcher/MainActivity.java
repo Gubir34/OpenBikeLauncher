@@ -16,6 +16,9 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -48,6 +51,7 @@ import android.text.style.RelativeSizeSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsetsController;
@@ -346,6 +350,7 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     @Override public void onBackPressed() {
+        if (locked) return;
         if (panelKind != 0) closePanel(); else closeDrawer();
     }
 
@@ -437,6 +442,7 @@ public class MainActivity extends Activity implements LocationListener {
 
         if (drawerOpen) openDrawer();
         if (panelKind != 0) openPanel(panelKind);
+        if (locked) showLock();
 
         refreshBatt();
         updateClock();
@@ -674,6 +680,7 @@ public class MainActivity extends Activity implements LocationListener {
 
     View buildActions() {
         LinearLayout row = new LinearLayout(this);
+        row.addView(action(Ico.LOCK, "Kilit", v -> { locked = true; showLock(); }));
         row.addView(action(Ico.SLIDERS, "Ayarlar", v -> openPanel(PANEL_SETTINGS)));
         row.addView(action(Ico.APPS, "Uygulamalar", v -> openDrawer()));
         return row;
@@ -937,6 +944,88 @@ public class MainActivity extends Activity implements LocationListener {
         setRequestedOrientation(orientMode == 1 ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 : orientMode == 2 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_SENSOR);
+    }
+
+    // ---------- dokunma kilidi ----------
+    static final long UNLOCK_MS = 2000;
+    boolean locked;
+    View lockView;
+    final Runnable unlock = () -> {
+        locked = false;
+        if (lockView != null && root != null) root.removeView(lockView);
+        lockView = null;
+        toast("Kilit açıldı");
+    };
+
+    /** Şeffaf, tüm dokunuşları yutan katman; yalnızca kilit rozetine 2 sn basılı tutmak açar. */
+    void showLock() {
+        if (lockView != null) root.removeView(lockView);
+        FrameLayout ov = new FrameLayout(this);
+        ov.setOnTouchListener((v, e) -> true);
+
+        LinearLayout badge = new LinearLayout(this);
+        badge.setOrientation(LinearLayout.VERTICAL);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(bgFill(p.card, 26, p.dark ? p.line : p.stroke));
+        badge.setElevation(dp(6));
+        badge.setPadding(dp(20), dp(12), dp(20), dp(10));
+        FrameLayout ic = new FrameLayout(this);
+        final Ring ring = new Ring(this, p.line, p.acc, dp(4));
+        ic.addView(ring, new FrameLayout.LayoutParams(dp(64), dp(64)));
+        ImageView li = new ImageView(this);
+        li.setImageDrawable(new Ico(Ico.LOCK, p.fg));
+        ic.addView(li, new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER));
+        badge.addView(ic, lp(dp(64), dp(64), 0));
+        TextView hint = tv("Açmak için 2 sn basılı tut", 13, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+        hint.setPadding(0, dp(8), 0, 0);
+        hint.setSingleLine(true);
+        badge.addView(hint, lp(-2, -2, 0));
+        badge.setOnTouchListener((v, e) -> {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                ring.start(UNLOCK_MS);
+                h.postDelayed(unlock, UNLOCK_MS);
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                h.removeCallbacks(unlock);
+                ring.stop();
+            }
+            return true;
+        });
+        boolean land = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.BOTTOM | (land ? Gravity.END : Gravity.CENTER_HORIZONTAL));
+        bl.setMargins(dp(16), 0, dp(16), dp(16));
+        ov.addView(badge, bl);
+        lockView = ov;
+        root.addView(ov, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /** Basılı tutarken dolan halka. */
+    static class Ring extends View {
+        final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG), arc = new Paint(Paint.ANTI_ALIAS_FLAG);
+        long startAt, dur;
+
+        Ring(Context c, int trackColor, int arcColor, float width) {
+            super(c);
+            for (Paint pt : new Paint[]{track, arc}) { pt.setStyle(Paint.Style.STROKE); pt.setStrokeWidth(width); }
+            arc.setStrokeCap(Paint.Cap.ROUND);
+            track.setColor(trackColor);
+            arc.setColor(arcColor);
+        }
+
+        void start(long ms) { dur = ms; startAt = SystemClock.uptimeMillis(); invalidate(); }
+
+        void stop() { startAt = 0; invalidate(); }
+
+        @Override protected void onDraw(Canvas c) {
+            float w = track.getStrokeWidth() / 2 + 1;
+            RectF r = new RectF(w, w, getWidth() - w, getHeight() - w);
+            c.drawOval(r, track);
+            if (startAt == 0) return;
+            float f = Math.min(1f, (SystemClock.uptimeMillis() - startAt) / (float) dur);
+            c.drawArc(r, -90, 360 * f, false, arc);
+            if (f < 1) postInvalidateOnAnimation();
+        }
     }
 
     // ---------- tam ekran paneller (geçmiş, ayarlar) ----------
