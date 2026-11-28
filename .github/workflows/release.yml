@@ -1,0 +1,60 @@
+# v* etiketi gönderilince APK'yı derler ve GitHub Release'e ekler.
+#
+# İmza: depo ayarlarında KEYSTORE_B64 secret'ı varsa (key.jks'in base64 hali) onunla imzalar;
+# bu APK telefondaki sürümün üstüne güncelleme olarak kurulabilir. Parola/alias farklıysa
+# KEYSTORE_PASS, KEY_ALIAS, KEY_PASS secret'larını da ekleyin.
+# Secret yoksa CI geçici bir anahtar üretir: APK çalışır ama mevcut kurulumun üstüne kurulamaz.
+name: Release APK
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # versionCode = 100 + commit sayısı
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK paketleri
+        run: |
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SM" --licenses > /dev/null || true
+          "$SM" "build-tools;37.0.0" "platforms;android-37.0" > /dev/null
+
+      - name: İmza anahtarı
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::KEYSTORE_B64 secret'ı yok: geçici anahtarla imzalanıyor, bu APK mevcut kurulumun üstüne kurulamaz."
+            echo "KEYSTORE=$RUNNER_TEMP/ci.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Derle
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS || 'android' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'bisiklet' }}
+          KEY_PASS: ${{ secrets.KEY_PASS || secrets.KEYSTORE_PASS || 'android' }}
+        run: |
+          ./build.sh
+          cp out/bisiklet-launcher.apk "out/OpenBikeLauncher-${GITHUB_REF_NAME}.apk"
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/OpenBikeLauncher-*.apk
+          generate_release_notes: true
