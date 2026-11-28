@@ -112,6 +112,7 @@ public class MainActivity extends Activity implements LocationListener {
     LinearLayout drawer;
     ListView drawerList;
     TextView clock, date, battText, speed, gpsText, stYol, stSure, stOrt, stMaks, sunChip, rideText;
+    TextView stAlt, stSlope, stClimb;
     View gpsDot;
     LinearLayout rideBtn;
     ImageView rideIco;
@@ -119,8 +120,10 @@ public class MainActivity extends Activity implements LocationListener {
 
     // durum
     Location last;
-    long lastFixAt, movingMs, lastRideTap;
-    float tripM, maxKmh, lastKmh, bestCn0;
+    long lastFixAt, lastRideTap;
+    float lastKmh, bestCn0;
+    final Track t = new Track(); // sayaçlar + rakım/eğim
+    Alti alti;
     int satUsed, satSeen, battPct = -1, themeMode, orientMode, tickCount;
     boolean charging, resumed, locOn, drawerOpen, ride;
     double sunLat = 41.0, sunLon = 29.0; // konum yoksa İstanbul
@@ -279,6 +282,7 @@ public class MainActivity extends Activity implements LocationListener {
         orientMode = prefs.getInt("orient", 0);
         ride = prefs.getBoolean("ride", false);
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+        alti = new Alti(this);
         initSunPos();
         applyOrientation();
         applyScreen();
@@ -343,6 +347,7 @@ public class MainActivity extends Activity implements LocationListener {
         buildGridInto();
         View actions = buildActions();
         View rideView = buildRideRow();
+        View info = buildInfoRow();
 
         LinearLayout content = new LinearLayout(this);
         if (!land) {
@@ -352,6 +357,9 @@ public class MainActivity extends Activity implements LocationListener {
             LinearLayout.LayoutParams cl = lp(-1, 0, 1);
             cl.setMargins(dp(5), dp(12), dp(5), dp(6));
             content.addView(card, cl);
+            LinearLayout.LayoutParams il = lp(-1, -2, 0);
+            il.setMargins(dp(5), 0, dp(5), dp(6));
+            content.addView(info, il);
             LinearLayout.LayoutParams rl = lp(-1, -2, 0);
             rl.setMargins(dp(5), 0, dp(5), dp(5));
             content.addView(rideView, rl);
@@ -369,6 +377,9 @@ public class MainActivity extends Activity implements LocationListener {
             LinearLayout right = new LinearLayout(this);
             right.setOrientation(LinearLayout.VERTICAL);
             right.setPadding(dp(6), 0, 0, 0);
+            LinearLayout.LayoutParams il = lp(-1, -2, 0);
+            il.setMargins(dp(5), dp(5), dp(5), dp(3));
+            right.addView(info, il);
             right.addView(grid, lp(-1, -2, 0));
             right.addView(space());
             LinearLayout.LayoutParams rl = lp(-1, -2, 0);
@@ -511,7 +522,7 @@ public class MainActivity extends Activity implements LocationListener {
             else toast("Sayaçları sıfırlamak için uzun bas");
         });
         card.setOnLongClickListener(v -> {
-            tripM = 0; maxKmh = 0; movingMs = 0;
+            t.reset();
             saveTrip();
             if (ride && RideService.running) {
                 try { startService(new Intent(this, RideService.class).setAction(RideService.RESET)); } catch (Exception ignored) { }
@@ -523,11 +534,24 @@ public class MainActivity extends Activity implements LocationListener {
         return card;
     }
 
-    TextView stat(LinearLayout parent, String label) {
+    /** Küçük bilgi satırı: rakım, eğim, tırmanış (sonra hava/rüzgar). */
+    View buildInfoRow() {
+        LinearLayout row = new LinearLayout(this);
+        asCard(row, 18);
+        row.setPadding(dp(6), dp(9), dp(6), dp(8));
+        stAlt = stat(row, "RAKIM", 17);
+        stSlope = stat(row, "EĞİM", 17);
+        stClimb = stat(row, "TIRMANIŞ", 17);
+        return row;
+    }
+
+    TextView stat(LinearLayout parent, String label) { return stat(parent, label, 21); }
+
+    TextView stat(LinearLayout parent, String label, float sp) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView v = tv("0", 21, p.fg, font("sans-serif-medium", Typeface.NORMAL));
+        TextView v = tv("–", sp, p.fg, font("sans-serif-medium", Typeface.NORMAL));
         v.setMaxLines(1);
         TextView l = tv(label, 11, p.sub, font("sans-serif-medium", Typeface.NORMAL));
         l.setLetterSpacing(0.14f);
@@ -559,32 +583,24 @@ public class MainActivity extends Activity implements LocationListener {
                 }));
             }
         }
-        for (int r = 0; r < tiles.size(); r += 3) {
-            LinearLayout row = new LinearLayout(this);
-            for (int k = r; k < Math.min(r + 3, tiles.size()); k++) row.addView(tiles.get(k));
-            grid.addView(row, lp(-1, -2, 0));
-        }
+        LinearLayout row = new LinearLayout(this); // tek satır: hız göstergesine yer kalsın
+        for (View v : tiles) row.addView(v);
+        grid.addView(row, lp(-1, -2, 0));
     }
 
+    /** Yalnızca ikonlu kısayol; adı uzun basınca görünür. */
     View appTile(String label, Drawable icon, boolean enabled, View.OnClickListener cl) {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setGravity(Gravity.CENTER);
-        asCard(l, 20);
-        l.setPadding(dp(6), dp(9), dp(6), dp(9));
+        FrameLayout l = new FrameLayout(this);
+        asCard(l, 18);
         ImageView iv = new ImageView(this);
         if (icon != null) iv.setImageDrawable(icon);
-        l.addView(iv, lp(dp(42), dp(42), 0));
-        TextView t = tv(label, 14, p.fg, font("sans-serif-medium", Typeface.NORMAL));
-        t.setSingleLine(true);
-        t.setEllipsize(TextUtils.TruncateAt.END);
-        t.setPadding(0, dp(6), 0, 0);
-        t.setGravity(Gravity.CENTER);
-        l.addView(t, lp(-1, -2, 0));
+        l.addView(iv, new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER));
+        l.setContentDescription(label);
         if (!enabled) l.setAlpha(0.4f);
         l.setOnClickListener(cl);
-        LinearLayout.LayoutParams gp = lp(0, -2, 1);
-        gp.setMargins(dp(5), dp(5), dp(5), dp(5));
+        l.setOnLongClickListener(v -> { toast(label); return true; });
+        LinearLayout.LayoutParams gp = lp(0, dp(56), 1);
+        gp.setMargins(dp(4), dp(4), dp(4), dp(4));
         l.setLayoutParams(gp);
         return l;
     }
@@ -621,16 +637,16 @@ public class MainActivity extends Activity implements LocationListener {
         c.setOrientation(LinearLayout.VERTICAL);
         c.setGravity(Gravity.CENTER);
         asCard(c, 18);
-        c.setPadding(dp(4), dp(10), dp(4), dp(9));
+        c.setPadding(dp(4), dp(8), dp(4), dp(7));
         ImageView iv = new ImageView(this);
         iv.setImageDrawable(new Ico(icoKind, p.fg));
-        c.addView(iv, lp(dp(24), dp(24), 0));
+        c.addView(iv, lp(dp(22), dp(22), 0));
         TextView t = tv(label, 12, p.sub, font("sans-serif-medium", Typeface.NORMAL));
         t.setMaxLines(1);
         t.setGravity(Gravity.CENTER);
         t.setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, TypedValue.COMPLEX_UNIT_SP);
         LinearLayout.LayoutParams tl = lp(-1, dp(15), 0);
-        tl.topMargin = dp(6);
+        tl.topMargin = dp(4);
         c.addView(t, tl);
         c.setOnClickListener(cl);
         LinearLayout.LayoutParams l = lp(0, -2, 1);
@@ -720,9 +736,9 @@ public class MainActivity extends Activity implements LocationListener {
             toast("Sürüş için konum izni gerekli");
             return;
         }
-        if (tripM >= 50 || movingMs >= 60000) {
+        if (t.tripM >= 50 || t.movingMs >= 60000) {
             dialog().setTitle("Yeni sürüş")
-                    .setMessage(String.format(TR, "Sayaçlarda %.1f km var. Sıfırlansın mı?", tripM / 1000f))
+                    .setMessage(String.format(TR, "Sayaçlarda %.1f km var. Sıfırlansın mı?", t.tripM / 1000f))
                     .setPositiveButton("Sıfırla", (d, w) -> startRide(true))
                     .setNeutralButton("Üstüne ekle", (d, w) -> startRide(false))
                     .setNegativeButton("Vazgeç", null)
@@ -731,7 +747,8 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     void startRide(boolean reset) {
-        if (reset) { tripM = 0; maxKmh = 0; movingMs = 0; }
+        if (reset) t.reset();
+        t.rideMaxKmh = 0;
         saveTrip(); // servis bu değerlerden devam eder
         ride = true;
         prefs.edit().putBoolean("ride", true).putLong("rideStart", System.currentTimeMillis()).apply();
@@ -882,6 +899,7 @@ public class MainActivity extends Activity implements LocationListener {
         try {
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, this, Looper.getMainLooper());
             lm.registerGnssStatusCallback(gnss, h);
+            alti.start();
             locOn = true;
         } catch (Exception ignored) { }
     }
@@ -890,6 +908,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (!locOn) return;
         lm.removeUpdates(this);
         lm.unregisterGnssStatusCallback(gnss);
+        alti.stop();
         locOn = false;
     }
 
@@ -897,20 +916,15 @@ public class MainActivity extends Activity implements LocationListener {
         long now = SystemClock.elapsedRealtime();
         sunLat = l.getLatitude();
         sunLon = l.getLongitude();
-        if (!ride && last != null && l.getAccuracy() < 25 && last.getAccuracy() < 25) { // sürüşte RideService sayar
-            float d = last.distanceTo(l);
-            if (l.hasSpeed() && l.getSpeed() > 0.8f && d < 200) { // durunca GPS kaymasını sayma
-                tripM += d;
-                long dt = now - lastFixAt;
-                if (dt < 5000) movingMs += dt;
-            }
-        }
         last = l;
         lastFixAt = now;
         lastKmh = l.hasSpeed() ? l.getSpeed() * 3.6f : 0;
-        if (!ride && l.getAccuracy() < 25 && lastKmh > maxKmh && lastKmh < 120) maxKmh = lastKmh;
         updateGps();
-        updateTrip();
+        // rakım arka planda çözülür; sürüş yokken sayaçları burası, sürüşte RideService sayar
+        alti.resolve(l, h, (loc, a) -> {
+            t.onLocation(loc, a, !ride);
+            updateTrip();
+        });
     }
 
     @Override public void onStatusChanged(String s, int st, Bundle e) { }
@@ -970,12 +984,18 @@ public class MainActivity extends Activity implements LocationListener {
 
     void updateTrip() {
         if (stYol == null) return;
-        stYol.setText(val(String.format(TR, "%.1f", tripM / 1000f), "km"));
-        long min = movingMs / 60000;
+        stYol.setText(val(String.format(TR, "%.1f", t.tripM / 1000f), "km"));
+        long min = t.movingMs / 60000;
         stSure.setText(String.format(TR, "%d:%02d", min / 60, min % 60));
-        float avg = movingMs > 0 ? tripM / (movingMs / 1000f) * 3.6f : 0;
+        float avg = t.avgKmh();
         stOrt.setText(val(String.valueOf(Math.round(avg)), "km/h"));
-        stMaks.setText(val(String.valueOf(Math.round(maxKmh)), "km/h"));
+        stMaks.setText(val(String.valueOf(Math.round(t.maxKmh)), "km/h"));
+        if (stAlt != null) {
+            stAlt.setText(Double.isNaN(t.alt) ? "–" : val(String.valueOf(Math.round(t.alt)), "m"));
+            int sl = Float.isNaN(t.slope) ? 0 : Math.round(t.slope);
+            stSlope.setText(Float.isNaN(t.slope) ? "–" : (sl < 0 ? "-%" + (-sl) : "%" + sl));
+            stClimb.setText(val(String.valueOf(Math.round(t.climbM)), "m"));
+        }
     }
 
     void updateSun() {
@@ -993,13 +1013,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (sunChip.getVisibility() != View.VISIBLE) sunChip.setVisibility(View.VISIBLE);
     }
 
-    void loadTrip() {
-        tripM = prefs.getFloat("trip", 0);
-        maxKmh = prefs.getFloat("max", 0);
-        movingMs = prefs.getLong("moving", 0);
-    }
+    void loadTrip() { t.load(prefs); }
 
-    void saveTrip() {
-        prefs.edit().putFloat("trip", tripM).putFloat("max", maxKmh).putLong("moving", movingMs).apply();
-    }
+    void saveTrip() { t.save(prefs); }
 }
