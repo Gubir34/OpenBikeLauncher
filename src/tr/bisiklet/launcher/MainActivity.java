@@ -4,7 +4,9 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -20,6 +22,10 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.location.GnssStatus;
 import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -113,6 +119,8 @@ public class MainActivity extends Activity implements LocationListener {
     LinearLayout drawer;
     ListView drawerList;
     TextView clock, date, battText, speed, gpsText, stYol, stSure, stOrt, stMaks, sunChip, rideText;
+    TextView songText;
+    String songPkg;
     TextView stAlt, stSlope, stClimb, stWx, stWxLbl, stWind, stWindLbl;
     Ico windIco;
     View gpsDot;
@@ -157,6 +165,7 @@ public class MainActivity extends Activity implements LocationListener {
             if (ride) { loadTrip(); updateTrip(); }
             if (tickCount % 30 == 0) maybeFetchWeather();
             updateWeather();
+            if (tickCount % 2 == 0) updateSong();
             if (++tickCount % 30 == 0 && themeMode == 0 && wantDark() != p.dark) buildUi();
             if (resumed) h.postDelayed(this, 1000);
         }
@@ -360,6 +369,7 @@ public class MainActivity extends Activity implements LocationListener {
         View actions = buildActions();
         View rideView = buildRideRow();
         View info = buildInfoRow();
+        songText = buildSong();
 
         LinearLayout content = new LinearLayout(this);
         if (!land) {
@@ -372,6 +382,9 @@ public class MainActivity extends Activity implements LocationListener {
             LinearLayout.LayoutParams il = lp(-1, -2, 0);
             il.setMargins(dp(5), 0, dp(5), dp(6));
             content.addView(info, il);
+            LinearLayout.LayoutParams sl = lp(-1, -2, 0);
+            sl.setMargins(dp(9), 0, dp(9), dp(5));
+            content.addView(songText, sl);
             LinearLayout.LayoutParams rl = lp(-1, -2, 0);
             rl.setMargins(dp(5), 0, dp(5), dp(5));
             content.addView(rideView, rl);
@@ -394,6 +407,9 @@ public class MainActivity extends Activity implements LocationListener {
             right.addView(info, il);
             right.addView(grid, lp(-1, -2, 0));
             right.addView(space());
+            LinearLayout.LayoutParams sl = lp(-1, -2, 0);
+            sl.setMargins(dp(9), 0, dp(9), 0);
+            right.addView(songText, sl);
             LinearLayout.LayoutParams rl = lp(-1, -2, 0);
             rl.setMargins(dp(5), dp(5), dp(5), dp(5));
             right.addView(rideView, rl);
@@ -423,6 +439,7 @@ public class MainActivity extends Activity implements LocationListener {
         updateGps();
         updateTrip();
         updateSun();
+        updateSong();
     }
 
     View buildHeader(boolean land) {
@@ -702,6 +719,71 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     // ---------- sürüş ----------
+    // ---------- şarkı adı ----------
+    TextView buildSong() {
+        TextView s = tv("", 15, p.fg, font("sans-serif-medium", Typeface.NORMAL));
+        s.setSingleLine(true);
+        s.setEllipsize(TextUtils.TruncateAt.END);
+        s.setPadding(0, dp(2), 0, dp(2));
+        s.setVisibility(View.GONE);
+        s.setOnClickListener(v -> {
+            if (!songAccess()) safeStart(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            else if (songPkg != null) {
+                Intent li = getPackageManager().getLaunchIntentForPackage(songPkg);
+                if (li != null) safeStart(li);
+            }
+        });
+        return s;
+    }
+
+    boolean songAccess() {
+        return getSystemService(NotificationManager.class)
+                .isNotificationListenerAccessGranted(new ComponentName(this, MediaListener.class));
+    }
+
+    /** Çalan (yoksa duraklatılmış) medya oturumunun parça adı ve sanatçısı. */
+    void updateSong() {
+        if (songText == null) return;
+        CharSequence txt = null;
+        int color = p.fg;
+        songPkg = null;
+        if (!songAccess()) {
+            txt = "Şarkı adını göstermek için izin ver ›";
+            color = p.sub;
+        } else {
+            try {
+                MediaSessionManager msm = getSystemService(MediaSessionManager.class);
+                MediaController best = null;
+                for (MediaController mc : msm.getActiveSessions(new ComponentName(this, MediaListener.class))) {
+                    if (mc.getMetadata() == null) continue;
+                    PlaybackState st = mc.getPlaybackState();
+                    boolean playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
+                    if (best == null || playing) best = mc;
+                    if (playing) break;
+                }
+                if (best != null) {
+                    MediaMetadata md = best.getMetadata();
+                    String title = md.getString(MediaMetadata.METADATA_KEY_TITLE);
+                    String artist = md.getString(MediaMetadata.METADATA_KEY_ARTIST);
+                    if (TextUtils.isEmpty(artist)) artist = md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+                    if (!TextUtils.isEmpty(title)) {
+                        txt = TextUtils.isEmpty(artist) ? title : title + "  ·  " + artist;
+                        PlaybackState st = best.getPlaybackState();
+                        if (st == null || st.getState() != PlaybackState.STATE_PLAYING) color = p.sub;
+                        songPkg = best.getPackageName();
+                    }
+                }
+            } catch (Exception ignored) { } // izin yeni geri alındı vb.
+        }
+        if (txt == null) {
+            if (songText.getVisibility() != View.GONE) songText.setVisibility(View.GONE);
+            return;
+        }
+        if (!TextUtils.equals(txt, songText.getText())) songText.setText(txt);
+        songText.setTextColor(color);
+        if (songText.getVisibility() != View.VISIBLE) songText.setVisibility(View.VISIBLE);
+    }
+
     /** Sürüş düğmesi + ⏮ ⏯ ⏭ aynı satırda: dikey ve yatay düzende ek yükseklik istemez. */
     View buildRideRow() {
         LinearLayout row = new LinearLayout(this);
