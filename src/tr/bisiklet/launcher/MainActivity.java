@@ -19,6 +19,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.location.GnssStatus;
+import android.media.AudioManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -37,6 +38,7 @@ import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsetsController;
@@ -93,7 +95,7 @@ public class MainActivity extends Activity implements LocationListener {
             {"Kayıt", "de.dennisguse.opentracks"},
             {"Hava", "org.breezyweather"},
             {"GPS", "com.android.gpstest.osmdroid"},
-            {"BRouter", "btools.routingapp"},
+            {"Müzik", "org.videolan.vlc"}, // BRouter uygulama çekmecesinde
             {"Kamera", "#camera"},
     };
 
@@ -340,7 +342,7 @@ public class MainActivity extends Activity implements LocationListener {
         grid.setOrientation(LinearLayout.VERTICAL);
         buildGridInto();
         View actions = buildActions();
-        View rideView = buildRideBtn();
+        View rideView = buildRideRow();
 
         LinearLayout content = new LinearLayout(this);
         if (!land) {
@@ -638,16 +640,48 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     // ---------- sürüş ----------
+    /** Sürüş düğmesi + ⏮ ⏯ ⏭ aynı satırda: dikey ve yatay düzende ek yükseklik istemez. */
+    View buildRideRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.addView(buildRideBtn(), lp(0, -1, 1));
+        row.addView(mediaBtn(Ico.PREV, KeyEvent.KEYCODE_MEDIA_PREVIOUS));
+        row.addView(mediaBtn(Ico.PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        row.addView(mediaBtn(Ico.NEXT, KeyEvent.KEYCODE_MEDIA_NEXT));
+        return row;
+    }
+
+    View mediaBtn(int icoKind, int keyCode) {
+        FrameLayout b = new FrameLayout(this);
+        asCard(b, 16);
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(new Ico(icoKind, p.fg));
+        b.addView(iv, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        b.setOnClickListener(v -> mediaKey(keyCode));
+        LinearLayout.LayoutParams l = lp(dp(50), -1, 0);
+        l.leftMargin = dp(6);
+        b.setLayoutParams(l);
+        return b;
+    }
+
+    /** Medya oturumu olan uygulamaya (VLC, NewPipe…) tuş gönderir; izin gerekmez. */
+    void mediaKey(int code) {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+    }
+
     View buildRideBtn() {
         rideBtn = new LinearLayout(this);
         rideBtn.setGravity(Gravity.CENTER);
-        rideBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        rideBtn.setPadding(dp(14), dp(13), dp(10), dp(13));
         rideIco = new ImageView(this);
-        rideBtn.addView(rideIco, lp(dp(20), dp(20), 0));
-        rideText = tv("", 19, 0, font("sans-serif-medium", Typeface.BOLD));
+        rideBtn.addView(rideIco, lp(dp(18), dp(18), 0));
+        rideText = tv("", 18, 0, font("sans-serif-medium", Typeface.BOLD));
         rideText.setMaxLines(1);
-        rideText.setPadding(dp(12), 0, 0, 0);
-        rideBtn.addView(rideText);
+        rideText.setPadding(dp(8), 0, 0, 0);
+        rideText.setAutoSizeTextTypeUniformWithConfiguration(12, 18, 1, TypedValue.COMPLEX_UNIT_SP);
+        rideText.setGravity(Gravity.CENTER);
+        rideBtn.addView(rideText, lp(0, dp(24), 1)); // sabit genişlik: autosize için gerekli
         rideBtn.setOnClickListener(v -> toggleRide());
         refreshRideBtn();
         return rideBtn;

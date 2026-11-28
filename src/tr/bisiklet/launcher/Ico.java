@@ -11,7 +11,7 @@ import android.graphics.drawable.Drawable;
 
 /** Kaynak dosyası gerektirmeyen, kodla çizilen tek renkli ikonlar. */
 class Ico extends Drawable {
-    static final int SUN = 0, MOON = 1, AUTO = 2, APPS = 3, EYE = 4, EYE_OFF = 5, PORT = 6, LAND = 7, ROT = 8, BATT = 9, PLAY = 10, STOP = 11;
+    static final int SUN = 0, MOON = 1, AUTO = 2, APPS = 3, EYE = 4, EYE_OFF = 5, PORT = 6, LAND = 7, ROT = 8, BATT = 9, PLAY = 10, STOP = 11, PREV = 12, PLAY_PAUSE = 13, NEXT = 14;
 
     final int kind;
     final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -101,12 +101,36 @@ class Ico extends Drawable {
                 c.drawPath(t, fill);
                 break;
             }
+            case PREV:
+            case NEXT: {
+                float d = kind == NEXT ? 1 : -1, hh = w * 0.27f, bw = w * 0.09f;
+                tri(c, cx - d * w * 0.26f, cy - hh, cx - d * w * 0.26f, cy + hh, cx + d * w * 0.2f, cy);
+                float bx = cx + d * w * 0.2f;
+                c.drawRect(Math.min(bx, bx + d * bw), cy - hh, Math.max(bx, bx + d * bw), cy + hh, fill);
+                break;
+            }
+            case PLAY_PAUSE: {
+                float hh = w * 0.25f, bw = w * 0.08f;
+                tri(c, cx - w * 0.38f, cy - hh, cx - w * 0.38f, cy + hh, cx + w * 0.02f, cy);
+                c.drawRect(cx + w * 0.12f, cy - hh, cx + w * 0.12f + bw, cy + hh, fill);
+                c.drawRect(cx + w * 0.28f, cy - hh, cx + w * 0.28f + bw, cy + hh, fill);
+                break;
+            }
             case STOP: {
                 float r = w * 0.3f;
                 c.drawRoundRect(cx - r, cy - r, cx + r, cy + r, w * 0.07f, w * 0.07f, fill);
                 break;
             }
         }
+    }
+
+    void tri(Canvas c, float x0, float y0, float x1, float y1, float x2, float y2) {
+        Path t = new Path();
+        t.moveTo(x0, y0);
+        t.lineTo(x1, y1);
+        t.lineTo(x2, y2);
+        t.close();
+        c.drawPath(t, fill);
     }
 
     void rr(Canvas c, float cx, float cy, float hw, float hh, float w) {
