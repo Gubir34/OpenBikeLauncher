@@ -17,11 +17,11 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # versionCode = 100 + commit sayısı
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -54,7 +54,7 @@ jobs:
           cp out/bisiklet-launcher.apk "out/OpenBikeLauncher-${GITHUB_REF_NAME}.apk"
 
       - name: Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: out/OpenBikeLauncher-*.apk
           generate_release_notes: true
