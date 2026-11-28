@@ -48,6 +48,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -327,10 +328,13 @@ public class MainActivity extends Activity implements LocationListener {
 
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        closePanel();
         closeDrawer();
     }
 
-    @Override public void onBackPressed() { closeDrawer(); }
+    @Override public void onBackPressed() {
+        if (panelKind != 0) closePanel(); else closeDrawer();
+    }
 
     @Override public void onRequestPermissionsResult(int rc, String[] perms, int[] r) {
         initSunPos();
@@ -412,6 +416,7 @@ public class MainActivity extends Activity implements LocationListener {
         }
 
         if (drawerOpen) openDrawer();
+        if (panelKind != 0) openPanel(panelKind);
 
         refreshBatt();
         updateClock();
@@ -519,6 +524,9 @@ public class MainActivity extends Activity implements LocationListener {
         stSure = stat(stats, "SÜRE");
         stOrt = stat(stats, "ORT");
         stMaks = stat(stats, "MAKS");
+        stats.setBackground(bgFill(0x00000000, 12, 0)); // dokununca dalga
+        stats.setOnClickListener(v -> openPanel(PANEL_HISTORY));
+        stats.setOnLongClickListener(v -> { resetTrip(); return true; });
         card.addView(stats);
 
         card.setOnClickListener(v -> {
@@ -529,16 +537,7 @@ public class MainActivity extends Activity implements LocationListener {
                 toast("GPS konum arıyor. İçerideysen bulamaz: açık havaya çık, ilk seferde 1-5 dk sürebilir.");
             else toast("Sayaçları sıfırlamak için uzun bas");
         });
-        card.setOnLongClickListener(v -> {
-            t.reset();
-            saveTrip();
-            if (ride && RideService.running) {
-                try { startService(new Intent(this, RideService.class).setAction(RideService.RESET)); } catch (Exception ignored) { }
-            }
-            updateTrip();
-            toast("Sayaçlar sıfırlandı");
-            return true;
-        });
+        card.setOnLongClickListener(v -> { resetTrip(); return true; });
         return card;
     }
 
@@ -575,6 +574,19 @@ public class MainActivity extends Activity implements LocationListener {
         row.addView(c, lp(0, -2, 1.25f));
         updateWeather();
         return row;
+    }
+
+    void resetTrip() {
+        t.reset();
+        saveTrip();
+        if (ride) {
+            prefs.edit().putFloat("baseTrip", 0).putLong("baseMoving", 0).putFloat("baseClimb", 0).apply();
+            if (RideService.running) {
+                try { startService(new Intent(this, RideService.class).setAction(RideService.RESET)); } catch (Exception ignored) { }
+            }
+        }
+        updateTrip();
+        toast("Sayaçlar sıfırlandı");
     }
 
     TextView stat(LinearLayout parent, String label) { return stat(parent, label, 21); }
@@ -785,7 +797,8 @@ public class MainActivity extends Activity implements LocationListener {
         t.rideMaxKmh = 0;
         saveTrip(); // servis bu değerlerden devam eder
         ride = true;
-        prefs.edit().putBoolean("ride", true).putLong("rideStart", System.currentTimeMillis()).apply();
+        prefs.edit().putBoolean("ride", true).putLong("rideStart", System.currentTimeMillis())
+                .putFloat("baseTrip", t.tripM).putLong("baseMoving", t.movingMs).putFloat("baseClimb", t.climbM).apply();
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(NOTIF) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{NOTIF}, 2);
         startRideService();
@@ -799,9 +812,23 @@ public class MainActivity extends Activity implements LocationListener {
         prefs.edit().putBoolean("ride", false).apply();
         stopService(new Intent(this, RideService.class));
         loadTrip(); // servisin son yazdığı değerler
+        recordRide();
         openTracks(false);
         refreshRideBtn();
         updateTrip();
+    }
+
+    /** Biten sürüşü geçmişe yaz (yalnızca sürüş sırasında biriken kısım). */
+    void recordRide() {
+        History.Ride r = new History.Ride();
+        r.start = prefs.getLong("rideStart", System.currentTimeMillis());
+        r.end = System.currentTimeMillis();
+        r.m = Math.max(0, t.tripM - prefs.getFloat("baseTrip", 0));
+        r.movingMs = Math.max(0, t.movingMs - prefs.getLong("baseMoving", 0));
+        r.climbM = Math.max(0, t.climbM - prefs.getFloat("baseClimb", 0));
+        r.maxKmh = t.rideMaxKmh;
+        if (r.m < 50 && r.movingMs < 30000) { toast("Sürüş çok kısa, geçmişe yazılmadı"); return; }
+        if (!History.add(this, r)) toast("Sürüş kaydedilemedi");
     }
 
     void startRideService() {
@@ -844,6 +871,132 @@ public class MainActivity extends Activity implements LocationListener {
         setRequestedOrientation(orientMode == 1 ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 : orientMode == 2 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_SENSOR);
+    }
+
+    // ---------- tam ekran paneller (geçmiş, ayarlar) ----------
+    static final int PANEL_HISTORY = 1, PANEL_SETTINGS = 2;
+    int panelKind;
+    View panel;
+
+    void openPanel(int kind) {
+        if (panel != null) root.removeView(panel);
+        panelKind = kind;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(p.bg);
+        box.setClickable(true); // alttaki ana ekrana dokunma geçmesin
+        TextView title = tv("‹  " + (kind == PANEL_HISTORY ? "Sürüş geçmişi" : "Ayarlar"), 24, p.fg,
+                font("sans-serif-medium", Typeface.NORMAL));
+        title.setPadding(dp(18), dp(20), dp(18), dp(14));
+        title.setOnClickListener(v -> closePanel());
+        box.addView(title);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(14), 0, dp(14), dp(20));
+        sv.addView(body);
+        box.addView(sv, lp(-1, 0, 1));
+        if (kind == PANEL_HISTORY) fillHistory(body); else fillSettings(body);
+        panel = box;
+        root.addView(panel, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    void closePanel() {
+        panelKind = 0;
+        if (panel != null && root != null) root.removeView(panel);
+        panel = null;
+    }
+
+    void fillSettings(LinearLayout body) { }
+
+    final SimpleDateFormat fRide = new SimpleDateFormat("d MMMM EEE · HH:mm", TR);
+    final SimpleDateFormat fDay = new SimpleDateFormat("EEE", TR);
+
+    static String hm(long ms) {
+        long min = ms / 60000;
+        return String.format(TR, "%d:%02d", min / 60, min % 60);
+    }
+
+    void fillHistory(LinearLayout body) {
+        final List<History.Ride> rides = History.load(this);
+        long now = System.currentTimeMillis();
+
+        // son 7 gün özeti
+        float km = 0, climb = 0;
+        long mov = 0;
+        int n = 0;
+        for (History.Ride r : rides) {
+            if (Math.abs(r.start) < now - 7 * 86400000L) continue;
+            km += r.m / 1000f; climb += r.climbM; mov += r.movingMs; n++;
+        }
+        LinearLayout sum = new LinearLayout(this);
+        sum.setOrientation(LinearLayout.VERTICAL);
+        asCard(sum, 22);
+        sum.setPadding(dp(18), dp(14), dp(18), dp(10));
+        TextView l1 = tv("SON 7 GÜN", 12, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+        l1.setLetterSpacing(0.16f);
+        sum.addView(l1);
+        TextView big = tv("", 40, p.fg, font("sans-serif-condensed", Typeface.BOLD));
+        big.setText(val(String.format(TR, "%.1f", km), "km"));
+        big.setPadding(0, dp(8), 0, dp(4));
+        sum.addView(big);
+        sum.addView(tv(String.format(TR, "%d sürüş · %s · ↑ %d m", n, hm(mov), Math.round(climb)), 15, p.sub,
+                font("sans-serif", Typeface.NORMAL)));
+        History.Chart chart = new History.Chart(this, p.acc, p.line, p.fg, p.sub);
+        chart.vals = History.last7Km(rides, now);
+        Calendar cal = Calendar.getInstance();
+        cal.add(Calendar.DAY_OF_YEAR, -6);
+        for (int i = 0; i < 7; i++) {
+            chart.labels[i] = i == 6 ? "Bugün" : fDay.format(cal.getTime());
+            cal.add(Calendar.DAY_OF_YEAR, 1);
+        }
+        LinearLayout.LayoutParams chl = lp(-1, dp(150), 0);
+        chl.topMargin = dp(10);
+        sum.addView(chart, chl);
+        body.addView(sum, lp(-1, -2, 0));
+
+        // sürüş listesi, yeniden eskiye
+        TextView l2 = tv(rides.isEmpty() ? "Henüz sürüş yok. \"Sürüşü başlat\" ile başla." : "SÜRÜŞLER", 12, p.sub,
+                font("sans-serif-medium", Typeface.NORMAL));
+        l2.setLetterSpacing(rides.isEmpty() ? 0 : 0.16f);
+        l2.setPadding(dp(6), dp(20), 0, dp(8));
+        body.addView(l2);
+        List<History.Ride> sorted = new ArrayList<>(rides);
+        Collections.sort(sorted, (a, b) -> Long.compare(Math.abs(b.start), Math.abs(a.start)));
+        for (int i = 0; i < Math.min(sorted.size(), 200); i++) {
+            final History.Ride r = sorted.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            asCard(row, 16);
+            row.setPadding(dp(16), dp(11), dp(16), dp(11));
+            TextView hd = tv(fRide.format(new Date(Math.abs(r.start))) + String.format(TR, " · ort %d · maks %d km/h",
+                    Math.round(r.avgKmh()), Math.round(r.maxKmh)), 13, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+            hd.setMaxLines(1);
+            hd.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(hd);
+            TextView d = tv(String.format(TR, "%.1f km · %s · ↑ %d m", r.m / 1000f, hm(r.movingMs), Math.round(r.climbM)),
+                    18, p.fg, font("sans-serif-medium", Typeface.NORMAL));
+            d.setMaxLines(1);
+            d.setPadding(0, dp(5), 0, 0);
+            row.addView(d);
+            row.setOnLongClickListener(v -> {
+                if (r.start < 0) return true; // demo
+                dialog().setTitle("Sürüş silinsin mi?")
+                        .setMessage(fRide.format(new Date(r.start)))
+                        .setPositiveButton("Sil", (dd, w) -> {
+                            List<History.Ride> all = History.load(this);
+                            for (int k = 0; k < all.size(); k++)
+                                if (all.get(k).start == r.start) { all.remove(k); break; }
+                            History.save(this, all);
+                            openPanel(PANEL_HISTORY);
+                        })
+                        .setNegativeButton("Vazgeç", null).show();
+                return true;
+            });
+            LinearLayout.LayoutParams rl = lp(-1, -2, 0);
+            rl.bottomMargin = dp(8);
+            body.addView(row, rl);
+        }
     }
 
     // ---------- uygulama listesi ----------
