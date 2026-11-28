@@ -11,7 +11,7 @@ import android.graphics.drawable.Drawable;
 
 /** Kaynak dosyası gerektirmeyen, kodla çizilen tek renkli ikonlar. */
 class Ico extends Drawable {
-    static final int SUN = 0, MOON = 1, AUTO = 2, APPS = 3, EYE = 4, EYE_OFF = 5, PORT = 6, LAND = 7, ROT = 8, BATT = 9, PLAY = 10, STOP = 11, PREV = 12, PLAY_PAUSE = 13, NEXT = 14, ARROW = 15;
+    static final int SUN = 0, MOON = 1, AUTO = 2, APPS = 3, EYE = 4, EYE_OFF = 5, PORT = 6, LAND = 7, ROT = 8, BATT = 9, PLAY = 10, STOP = 11, PREV = 12, PLAY_PAUSE = 13, NEXT = 14, ARROW = 15, LOCK = 16, SLIDERS = 17, SOS = 18;
 
     final int kind;
     final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -100,6 +100,35 @@ class Ico extends Drawable {
                 t.lineTo(cx - w * 0.26f, cy + w * 0.36f);
                 t.close();
                 c.drawPath(t, fill);
+                break;
+            }
+            case LOCK: {
+                c.drawRoundRect(cx - w * 0.28f, cy - w * 0.04f, cx + w * 0.28f, cy + w * 0.36f, w * 0.07f, w * 0.07f, stroke);
+                float r = w * 0.17f;
+                c.drawArc(new RectF(cx - r, cy - w * 0.38f, cx + r, cy - w * 0.38f + 2 * r), 180, 180, false, stroke);
+                c.drawLine(cx - r, cy - w * 0.38f + r, cx - r, cy - w * 0.04f, stroke);
+                c.drawLine(cx + r, cy - w * 0.38f + r, cx + r, cy - w * 0.04f, stroke);
+                c.drawCircle(cx, cy + w * 0.16f, w * 0.05f, fill);
+                break;
+            }
+            case SLIDERS: {
+                float[] ys = {-0.25f, 0, 0.25f}, ks = {-0.14f, 0.16f, -0.04f};
+                for (int i = 0; i < 3; i++) {
+                    float y = cy + w * ys[i];
+                    c.drawLine(cx - w * 0.36f, y, cx + w * 0.36f, y, stroke);
+                    c.drawCircle(cx + w * ks[i], y, w * 0.085f, fill);
+                }
+                break;
+            }
+            case SOS: {
+                Path t = new Path();
+                t.moveTo(cx, cy - w * 0.36f);
+                t.lineTo(cx + w * 0.4f, cy + w * 0.33f);
+                t.lineTo(cx - w * 0.4f, cy + w * 0.33f);
+                t.close();
+                c.drawPath(t, stroke);
+                c.drawLine(cx, cy - w * 0.1f, cx, cy + w * 0.1f, stroke);
+                c.drawCircle(cx, cy + w * 0.21f, w * 0.05f, fill);
                 break;
             }
             case ARROW: {

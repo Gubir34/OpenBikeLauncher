@@ -38,7 +38,10 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.InputType;
 import android.text.SpannableString;
+import android.text.TextWatcher;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
@@ -50,6 +53,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.BaseAdapter;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -670,27 +674,7 @@ public class MainActivity extends Activity implements LocationListener {
 
     View buildActions() {
         LinearLayout row = new LinearLayout(this);
-        int[] themeIco = {Ico.AUTO, Ico.SUN, Ico.MOON};
-        int[] orientIco = {Ico.ROT, Ico.PORT, Ico.LAND};
-        boolean keep = prefs.getBoolean("keep", true);
-
-        row.addView(action(themeIco[themeMode], THEME_LABEL[themeMode], v -> {
-            themeMode = (themeMode + 1) % 3;
-            prefs.edit().putInt("theme", themeMode).apply();
-            if (themeMode == 0) toast("Gündüz aydınlık, gece koyu");
-            buildUi();
-        }));
-        row.addView(action(orientIco[orientMode], ORIENT_LABEL[orientMode], v -> {
-            orientMode = (orientMode + 1) % 3;
-            prefs.edit().putInt("orient", orientMode).apply();
-            applyOrientation();
-            buildUi();
-        }));
-        row.addView(action(keep ? Ico.EYE : Ico.EYE_OFF, keep ? "Ekran açık" : "Ekran normal", v -> {
-            prefs.edit().putBoolean("keep", !prefs.getBoolean("keep", true)).apply();
-            applyScreen();
-            buildUi();
-        }));
+        row.addView(action(Ico.SLIDERS, "Ayarlar", v -> openPanel(PANEL_SETTINGS)));
         row.addView(action(Ico.APPS, "Uygulamalar", v -> openDrawer()));
         return row;
     }
@@ -989,7 +973,86 @@ public class MainActivity extends Activity implements LocationListener {
         panel = null;
     }
 
-    void fillSettings(LinearLayout body) { }
+    // ---------- ayarlar ----------
+    void fillSettings(LinearLayout body) {
+        body.addView(section("EKRAN"));
+        body.addView(setRow("Tema", THEME_LABEL[themeMode], v -> {
+            themeMode = (themeMode + 1) % 3;
+            prefs.edit().putInt("theme", themeMode).apply();
+            if (themeMode == 0) toast("Gündüz aydınlık, gece koyu");
+            buildUi();
+        }));
+        body.addView(setRow("Ekran yönü", ORIENT_LABEL[orientMode], v -> {
+            orientMode = (orientMode + 1) % 3;
+            prefs.edit().putInt("orient", orientMode).apply();
+            applyOrientation();
+            buildUi();
+        }));
+        body.addView(setRow("Ekranı açık tut", prefs.getBoolean("keep", true) ? "Açık" : "Kapalı", v -> {
+            prefs.edit().putBoolean("keep", !prefs.getBoolean("keep", true)).apply();
+            applyScreen();
+            buildUi();
+        }));
+
+        body.addView(section("BİLGİ"));
+        body.addView(setRow("Hava durumu (Open-Meteo)", prefs.getBoolean("weather", true) ? "Açık" : "Kapalı", v -> {
+            prefs.edit().putBoolean("weather", !prefs.getBoolean("weather", true)).apply();
+            maybeFetchWeather();
+            buildUi();
+        }));
+        body.addView(setRow("Şarkı adı", songAccess() ? "İzin var" : "İzin ver ›",
+                v -> safeStart(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))));
+    }
+
+    TextView section(String s) {
+        TextView t = tv(s, 12, p.sub, font("sans-serif-medium", Typeface.NORMAL));
+        t.setLetterSpacing(0.16f);
+        t.setPadding(dp(6), dp(18), 0, dp(8));
+        return t;
+    }
+
+    /** Dokununca değişen ayar satırı: solda ad, sağda değer. */
+    View setRow(String label, String value, View.OnClickListener cl) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        asCard(r, 16);
+        r.setPadding(dp(16), dp(16), dp(16), dp(16));
+        r.addView(tv(label, 17, p.fg, font("sans-serif", Typeface.NORMAL)), lp(0, -2, 1));
+        r.addView(tv(value, 16, p.acc, font("sans-serif-medium", Typeface.NORMAL)));
+        r.setOnClickListener(cl);
+        LinearLayout.LayoutParams l = lp(-1, -2, 0);
+        l.bottomMargin = dp(8);
+        r.setLayoutParams(l);
+        return r;
+    }
+
+    /** Yazılan değer her harfte prefs'e (string) kaydedilir. */
+    View editRow(String label, String note, String key, String def, int inputType) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.VERTICAL);
+        asCard(r, 16);
+        r.setPadding(dp(16), dp(12), dp(16), dp(6));
+        r.addView(tv(label, 14, p.sub, font("sans-serif-medium", Typeface.NORMAL)));
+        EditText e = new EditText(this);
+        e.setText(prefs.getString(key, def));
+        e.setTextSize(19);
+        e.setTextColor(p.fg);
+        e.setHintTextColor(p.faint);
+        e.setHint(note);
+        e.setSingleLine(true);
+        e.setInputType(inputType);
+        e.setBackgroundTintList(ColorStateList.valueOf(p.acc));
+        e.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
+            @Override public void onTextChanged(CharSequence c, int a, int b, int d) { }
+            @Override public void afterTextChanged(Editable ed) { prefs.edit().putString(key, ed.toString().trim()).apply(); }
+        });
+        r.addView(e, lp(-1, -2, 0));
+        LinearLayout.LayoutParams l = lp(-1, -2, 0);
+        l.bottomMargin = dp(8);
+        r.setLayoutParams(l);
+        return r;
+    }
 
     final SimpleDateFormat fRide = new SimpleDateFormat("d MMMM EEE · HH:mm", TR);
     final SimpleDateFormat fDay = new SimpleDateFormat("EEE", TR);
